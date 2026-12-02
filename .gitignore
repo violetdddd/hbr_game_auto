@@ -1,0 +1,15 @@
+## Ignore VScode temporary files, build results
+
+# Python Tools for Visual Studio (PTVS)
+**/__pycache__/
+
+# VS Code files for those working on multiple tools
+.vscode/*
+hbrf/axisWebsite/database/*
+test.py
+*.spec
+build/*
+dist/*
+scripts/*
+assets/simulation/tmp.log
+/config/configs.json
