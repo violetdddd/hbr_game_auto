@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 
-APP_VERSION = '1.2.9'
+APP_VERSION = '1.3.0'
 REPOSITORY = 'violetdddd/hbr_game_auto'
 VERSION_PATTERN = re.compile(r'v?(\d+)\.(\d+)\.(\d+)')
 
