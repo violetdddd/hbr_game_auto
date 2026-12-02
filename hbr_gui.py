@@ -934,7 +934,7 @@ class MainWindow(QMainWindow):
             button_pair.addWidget(batch, 3)
             add_actions.addLayout(button_pair, 1 if kind != 'turn' else 2)
         root.addLayout(add_actions)
-        root.addWidget(QLabel('提示：HBRF 每回合需要恰好 3 个不同角色行动。'))
+        root.addWidget(QLabel('源代码与github仓库：https://github.com/violetdddd/hbr_game_auto'))
         # 普通战斗 tab，先设置窗口权限与脚本，再选择单次或重复战斗
         runner = QWidget(); tabs.addTab(runner, '普通战斗')
         form = QFormLayout(runner)
@@ -1064,7 +1064,7 @@ class MainWindow(QMainWindow):
         self.card_stop_button.clicked.connect(self.stop_run)
         card_form.addRow(self.card_stop_button)
         self.card_log = QTextEdit(); self.card_log.setReadOnly(True)
-        card_form.addRow('状态', self.card_log)
+        card_form.addRow('当前运行状态', self.card_log)
         # 战斗模拟：独立界面，Simulation 结算器后续接入
         from simulation_gui import SimulationTab
         self.simulation_tab = SimulationTab(self.catalog, StyleDialog, round_pixmap)
@@ -1294,12 +1294,12 @@ class MainWindow(QMainWindow):
     def show_editor_tips(self):
         QMessageBox.information(
             self, '温馨提示',
-            '左键选择风格，依次右键两个角色可交换队伍位置。\n'
-            '为每回合填写三名前排角色、技能、目标和 OD，再保存为 HBRF。\n'
+            '左键选择风格，右键可交换队伍位置。\n'
+            '每回合需要填写三名前排角色、技能、目标、OD以及凹追击的OD检查等行动。\n'
             '从「特殊回合行动」添加切换姿态、鬼神化、魔界骑兵或总攻击。\n'
             '支持「异时层行动」以及双队脚本。骨龙自动换队不需要添加「切换队伍」来点击游戏内按钮。\n'
-            '请自行确认技能和OD的发动条件，不满足发动条件时运行不会自动停止。\n'
-            '运行前请在普通战斗页面点击「打印技能顺序」，严格按日志中的顺序和数量装备技能。\n'
+            '请自行确认技能和OD的发动条件，编辑器不会进行检查，条件不满足可能会偏离预期结果。\n'
+            '保存为 HBRF 后在普通战斗页面选择对应脚本，点击「打印技能顺序」，严格按日志中的顺序和数量装备技能。\n'
             '自动战斗中请尽量不要操作电脑，保证游戏窗口处于激活的焦点状态，否则运行将暂停。\n'
         )
         try:

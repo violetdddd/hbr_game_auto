@@ -19,6 +19,8 @@ from config import settings
 from simulation import DEFAULT_ENEMY_SLOTS
 SIMULATION_DIR = ROOT_DIR / 'assets' / 'simulation'
 ICON_DIR = ROOT_DIR / 'assets' / 'icons'
+SPECIAL_ICON_DIR = ICON_DIR / 'special'
+PORTRAIT_BADGE_GUTTER = 5
 KELIAN_DIR = ROOT_DIR / "assets" / "char-images" / "31A" / "Karen_Asakura"
 
 
@@ -425,80 +427,76 @@ class UserSelectionDialog(QDialog):
         self.selected = index
         self.accept()
 
-class SpecialActionDialog(QDialog):
-    """设置角色是否击破敌人，以及特殊技能发动次数。"""
-    SPECIAL_NAMES = {
-        'demonic_rage': '鬼神化',
-        'all_out_attack': '总攻击',
-        'demon_cavalry': '魔界骑兵启动',
-        "kelian_form_change": "可怜形态"  # 0为可怜，1为可镰
-    }
-    def __init__(self, on_break, be_attacked_times, special_trigger, special_count=None, parent=None):
+class PortraitStatusDialog(QDialog):
+    def __init__(self, action, parent=None):
         super().__init__(parent)
-        if special_count == None:
-            special_count = [0,0]
-        self.setWindowTitle('特殊行动设置')
+        self.setWindowTitle('破盾与受击')
         self.setMinimumWidth(240)
-
         layout = QVBoxLayout(self)
-        layout.setSpacing(10)
-
-        # 是否击破敌人
         self.break_check = QCheckBox('是否击破敌人')
-        self.break_check.setChecked(bool(on_break))
+        self.break_check.setChecked(bool(action.get('on_break')))
         layout.addWidget(self.break_check)
-
-        # 是否受敌人攻击
-        attacked_line = QHBoxLayout()
-        attacked_line.addWidget(QLabel('受敌人攻击次数 '))
-        self.attacked_num = spin(low=0, high=10, value=0)
-        self.attacked_num.setValue(be_attacked_times)
-        attacked_line.addWidget(self.attacked_num)
-        layout.addLayout(attacked_line)
-
-        # 特殊技能发动次数 before/after
-        self.special_combos = []
-        if special_trigger in self.SPECIAL_NAMES:
-            if special_trigger == "kelian_form_change":
-                row = QHBoxLayout()
-                name = self.SPECIAL_NAMES.get("kelian_form_change")
-                row.addWidget(QLabel(name))
-                kelian_combo = combo([("杀戮如游戏", 0), ("杀戮如呼吸", 1)])
-                self.special_combos.append(kelian_combo)
-                kelian_combo.setCurrentIndex(
-                    max(0, self.special_combos[0].findData(special_count[0]))
-                )
-                row.addWidget(kelian_combo)
-                layout.addLayout(row)
-            else:
-                for i, timing in enumerate(["（前置OD前发动）", "（前置OD后发动）"]):
-                    row = QHBoxLayout()
-                    name = self.SPECIAL_NAMES.get(special_trigger)
-                    row.addWidget(QLabel(name+timing))
-                    maximum = 3 if special_trigger == 'demon_cavalry' else 1
-                    special_combo = combo([("不发动" if i == 0 else f"发动{i}次", i) for i in range(maximum + 1)])
-                    self.special_combos.append(special_combo)
-                    special_combo.setCurrentIndex(
-                        max(0, self.special_combos[i].findData(special_count[i]))
-                    )
-                    row.addWidget(special_combo)
-                    layout.addLayout(row)
-
-        # 确定
+        row = QHBoxLayout()
+        row.addWidget(QLabel('受敌人攻击次数'))
+        self.attacked_num = spin(low=0, high=10, value=action.get('be_attacked_times') or 0)
+        row.addWidget(self.attacked_num)
+        layout.addLayout(row)
         confirm = QPushButton('确定')
         confirm.setStyleSheet(BLUE_BUTTON)
         confirm.clicked.connect(self.accept)
         layout.addWidget(confirm)
 
+
+class SpecialActionDialog(QDialog):
+    SPECIAL_NAMES = {
+        'demonic_rage': '鬼神化',
+        'all_out_attack': '总攻击',
+        'demon_cavalry': '魔界骑兵启动',
+        'kelian_form_change': '切换形态',
+    }
+    ICONS = {
+        'demonic_rage': 'siling.png',
+        'all_out_attack': 'attack.png',
+        'demon_cavalry': 'waki.png',
+        'kelian_form_change': 'change.png',
+    }
+
+    def __init__(self, trigger, before, after, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(self.SPECIAL_NAMES[trigger])
+        self.setMinimumWidth(240)
+        self.maximum = 3 if trigger == 'demon_cavalry' else 1
+        before = min(self.maximum, max(0, before))
+        after = min(self.maximum - before, max(0, after))
+        layout = QVBoxLayout(self)
+        self.special_combos = []
+        for timing, count in (('前置OD前发动', before), ('前置OD后发动', after)):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(timing))
+            options = [('不发动', 0)]
+            options += [(f'发动{i}次' if self.maximum > 1 else '发动', i)
+                        for i in range(1, self.maximum + 1)]
+            control = combo(options)
+            control.setCurrentIndex(count)
+            self.special_combos.append(control)
+            row.addWidget(control)
+            layout.addLayout(row)
+        for index, control in enumerate(self.special_combos):
+            control.currentIndexChanged.connect(
+                lambda count, other=self.special_combos[1 - index]: self.limit_other(count, other)
+            )
+        confirm = QPushButton('确定')
+        confirm.setStyleSheet(BLUE_BUTTON)
+        confirm.clicked.connect(self.accept)
+        layout.addWidget(confirm)
+
+    def limit_other(self, count, other):
+        allowed = self.maximum - count
+        if other.currentIndex() > allowed:
+            other.setCurrentIndex(allowed)
+
     def values(self):
-        special_count = []
-        for combo in self.special_combos:
-            special_count.append(combo.currentData())
-        return {
-            'on_break': self.break_check.isChecked(),
-            'be_attacked_times': self.attacked_num.value(),
-            'special_count': special_count  # 空列表/长度为1的列表（可镰）/长度为2的列表（waki/总攻击/司令）
-        }
+        return tuple(control.currentData() for control in self.special_combos)
 
 class BattleSetup(QGroupBox):
     """固定高度，敌人初始数据、六名上场风格及独立的共鸣风格。"""
@@ -927,6 +925,30 @@ class PortraitWithSP(QWidget):
         self.image_ratio = None
         self.sp = 0
         self.size = size
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        # 角标与头像共用外层按钮，超出圆形头像的部分仍在按钮范围内。
+        self.break_badge = QLabel(parent)
+        self.attacked_badge = QLabel(parent)
+        for badge, filename, x, y, badge_size in (
+            (self.break_badge, 'break.png', -5, 0, 22),
+            (self.attacked_badge, 'be_attacked.png', -2, size - 11, 18),
+        ):
+            badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            badge.setFixedSize(badge_size, badge_size)
+            badge.move(PORTRAIT_BADGE_GUTTER + x, y)
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setPixmap(QIcon(str(SPECIAL_ICON_DIR / filename)).pixmap(badge_size, badge_size))
+            badge.hide()
+        self.attacked_count = QLabel(self.attacked_badge)
+        self.attacked_count.setGeometry(self.attacked_badge.rect())
+        self.attacked_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.attacked_count.setStyleSheet('color:white;font-size:10px;font-weight:700;background:transparent;')
+
+    def configure_badges(self, action):
+        self.break_badge.setVisible(bool(action.get('on_break')))
+        count = action.get('be_attacked_times') or 0
+        self.attacked_count.setText(str(count))
+        self.attacked_badge.setVisible(count > 0)
 
     def configure(self, path, round_pixmap, sp):
         ratio = self.devicePixelRatioF()
@@ -1108,30 +1130,44 @@ class BattleTurn(QGroupBox):
                 token.setMaximumWidth(27)
                 token.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 token.setStyleSheet('font-size:10px;font-weight:600;')
-                # ep
-                ep = QLabel()
-                ep.setMaximumWidth(27)
-                ep.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                ep.setStyleSheet('font-size:10px;font-weight:600;')
+                # 头像右侧显示专属行动或 EP
+                resource = QWidget()
+                resource.setFixedSize(27, 54)
+                resource_layout = QVBoxLayout(resource)
+                resource_layout.setContentsMargins(0, 0, 0, 0)
+                resource_layout.setSpacing(0)
+                resource_layout.addStretch()
+                special = QPushButton()
+                special.setFixedSize(26, 26)
+                special.setIconSize(QSize(24, 24))
+                special.setStyleSheet('QPushButton{background:transparent;border:0;padding:0}'
+                                      'QPushButton:hover{background:#eaf0fc;border-radius:5px}')
+                special.clicked.connect(lambda _=False, pos=position: self.edit_special_action(pos))
+                special.hide()
+                resource_layout.addWidget(special, alignment=Qt.AlignmentFlag.AlignHCenter)
+                resource_text = QLabel()
+                resource_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                resource_layout.addWidget(resource_text)
+                resource_layout.addStretch()
                 # 头像
                 avatar = QPushButton()
-                avatar.setFixedSize(55, 54)
+                avatar.setFixedSize(55 + PORTRAIT_BADGE_GUTTER, 54)
                 avatar.setStyleSheet('QPushButton{background:transparent;border:0;padding:0}')
                 portrait = PortraitWithSP(45, avatar)
-                portrait.move(2, 1)
+                portrait.move(2 + PORTRAIT_BADGE_GUTTER, 1)
                 badge = TargetBadge(avatar)
-                badge.move(30, 29)
+                badge.move(30 + PORTRAIT_BADGE_GUTTER, 29)
                 badge.clicked.connect(lambda _=False, pos=position: self.change_action_target(pos))
                 avatar.clicked.connect(lambda _=False, pos=position: self.swap_position(pos))
-                # 头像右键展开特殊状态编辑
+                # 头像右键编辑破盾和受击
                 avatar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 avatar.customContextMenuRequested.connect(
                     lambda _=None, pos=position: self.handle_special_click(pos)
                 )
-                # 顺序为：信念、头像、ep
+                # 顺序为：信念、头像、专属行动或属性
                 body.addWidget(token)
                 body.addWidget(avatar)
-                body.addWidget(ep)
+                body.addWidget(resource)
                 col.addLayout(body)
                 # 三者下方的statuses
                 statuses = StatusRow() if position < 3 else None
@@ -1143,7 +1179,7 @@ class BattleTurn(QGroupBox):
                 self.target_badges.append(badge)
                 self.action_boxes.append(action)
                 self.status_rows.append(statuses)
-                self.member_resources.append((token, ep))
+                self.member_resources.append((token, special, resource_text))
             tl.addLayout(group, stretch)
         root.addWidget(team, 70)
         root.addWidget(self._separator())
@@ -1304,35 +1340,38 @@ class BattleTurn(QGroupBox):
         """
         self.owner.sync_from_turn(self)
 
+    def edit_portrait_status(self, position):
+        base = self.state_data['base']
+        action = base['actions'][base['order'][position]]
+        if action is None:
+            return
+        dialog = PortraitStatusDialog(action, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        action['on_break'] = dialog.break_check.isChecked()
+        action['be_attacked_times'] = dialog.attacked_num.value()
+        self.update_state_from_simulation()
+        self.refresh()
+
     def edit_special_action(self, position):
+        self.clear_swap_selection()
         base = self.state_data['base']
         slot = base['order'][position]
-        action = base['actions'][slot]
-        special_trigger = base['members'][slot].get('special_trigger')
-        special_actions = base.get('special_actions')
-        # 创建对话框，读取当前状态
-        if action != None:
-            special_count = None if special_trigger == None else [special_actions.get(special_trigger, 0), special_actions.get(special_trigger+"_after", 0)]
+        trigger = base['members'][slot].get('special_trigger')
+        if trigger not in SpecialActionDialog.ICONS:
+            return
+        special_actions = base['special_actions']
+        if trigger == 'kelian_form_change':
+            special_actions[trigger] = 1 - int(bool(special_actions.get(trigger)))
+        else:
+            after_key = trigger + '_after'
             dialog = SpecialActionDialog(
-                on_break=action.get('on_break', False),
-                be_attacked_times=action.get('be_attacked_times') or 0,
-                special_trigger=special_trigger,
-                special_count=special_count,
-                parent=self
+                trigger, special_actions.get(trigger, 0), special_actions.get(after_key, 0), self
             )
-            # 取消则不更改任何内容
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
-            values = dialog.values()
-            # 保存角色的 on_break
-            action['on_break'] = values['on_break']
-            action['be_attacked_times'] = values['be_attacked_times']
-            # 保存特殊技能发动次数
-            if special_trigger in SpecialActionDialog.SPECIAL_NAMES:
-                special_actions[special_trigger] = values['special_count'][0]
-                if len(values['special_count']) == 2:
-                    special_actions[special_trigger+"_after"] = values['special_count'][1]
-            self.update_state_from_simulation()
+            special_actions[trigger], special_actions[after_key] = dialog.values()
+        self.update_state_from_simulation()
         self.refresh()
 
     def refresh_enemy_setting(self, *_):
@@ -1453,7 +1492,7 @@ class BattleTurn(QGroupBox):
 
     def handle_special_click(self, position):
         self.clear_swap_selection()
-        self.edit_special_action(position)
+        self.edit_portrait_status(position)
 
     def swap_position(self, position):
         if self.select_first is None:
@@ -1757,13 +1796,14 @@ class BattleTurn(QGroupBox):
             button, portrait = self.portraits[position]
             if not style:
                 style_image = None
-            elif style.title == "CODE:Virtual Killer":
-                style_image = style.image if effective["special_actions"]["kelian_form_change"] == 0 else KELIAN_DIR / '009-2.webp'
+            elif member.get('special_trigger') == 'kelian_form_change' and effective['special_actions'].get('kelian_form_change'):
+                style_image = KELIAN_DIR / '009-2.webp'
             else:
                 style_image = style.image
             portrait.configure(style_image if style else None,
                                self.owner.setup.round_pixmap, int(member.get('sp', 0)))
             effect_action = effective['actions'][slot]
+            portrait.configure_badges(effect_action or {})
             target = effect_action['target'] if effect_action else {}
             target_slot = target.get('slot')
             target_style = self.owner.styles[target_slot] if target_slot is not None and target.get('type') != 'enemy' else None
@@ -1772,11 +1812,8 @@ class BattleTurn(QGroupBox):
             if self._shown_targets.get(position) != target_key:
                 self._shown_targets[position] = target_key
                 self.target_badges[position].configure(target, self.owner.styles, self.owner.setup.round_pixmap)
-            button.setToolTip("左键依次选择两名角色交换；右键设置特殊行动")
-            # 按slot修改token和ep
-            faith, ep = self.member_resources[position]
-            faith.setText(f"信念\n{member['token']}" if position < 3 and member.get('token', 0) > 0 else '')
-            ep.setText(f"EP\n{member['ep']}" if position < 3 and member.get('ep', 0) > 0 else '')
+            button.setToolTip('左键依次选择两名角色交换；右键设置破盾与受击')
+            self.refresh_member_resources(position, style, member, effective['special_actions'])
             # 按slot修改状态图标
             if position < 3:
                 self.refresh_status_row(self.status_rows[position], member.get('statuses', []))
@@ -1792,6 +1829,37 @@ class BattleTurn(QGroupBox):
         self.height_timer.start(0)
         if self in self.owner.turns:
             self.refresh_turn_controls()
+
+    def refresh_member_resources(self, position, style, member, special_actions):
+        token, button, text = self.member_resources[position]
+        token_value = member.get('token', 0)
+        token.setText(f'信念\n{token_value}' if token_value else '')
+        self.refresh_stylesheet(
+            token, f"font-size:10px;font-weight:600;color:{'#dc2626' if token_value < 0 else '#242933'};"
+        )
+
+        trigger = member.get('special_trigger') if style else None
+        has_action = trigger in SpecialActionDialog.ICONS
+        if has_action and button.property('trigger') != trigger:
+            button.setProperty('trigger', trigger)
+            button.setIcon(QIcon(str(SPECIAL_ICON_DIR / SpecialActionDialog.ICONS[trigger])))
+            button.setToolTip(SpecialActionDialog.SPECIAL_NAMES[trigger])
+        button.setVisible(has_action)
+        has_ep = bool(style and style.english == 'NNanase')
+        ep = member.get('ep', 0)
+        if has_ep:
+            value = f'EP\n{ep}'
+        elif has_action and trigger != 'kelian_form_change':
+            count = special_actions.get(trigger, 0) + special_actions.get(trigger + '_after', 0)
+            value = (str(count) if trigger == 'demon_cavalry' else '发动') if count else ''
+        else:
+            value = ''
+        text.setText(value)
+        text.setFixedHeight(26 if has_ep else 14)
+        text.setVisible(has_ep or (has_action and trigger != 'kelian_form_change'))
+        self.refresh_stylesheet(
+            text, f"font-size:10px;font-weight:600;color:{'#dc2626' if has_ep and ep < 0 else '#242933'};"
+        )
 
     def state(self):
         """导出已提交的回合状态，保留独立的 adjustments。"""
@@ -1854,12 +1922,13 @@ class SimulationTab(QWidget):
             self, '温馨提示',
             '声明\n'
             '为方便排轴，目前不对任何技能和OD使用进行限制（检查OD/SP消耗、技能次数限制、冷却回合等）。\n\n'
-            '战斗设定\n'
-            '左键选风格，依次右键两个风格可交换位置。设置对应技能、突破、饰品、共鸣和敌人信息。\n'
+            '战斗设置\n'
+            '左键选风格，右键可交换位置。在风格下方设置对应技能、突破、饰品、共鸣和敌人信息。\n'
             '单体默认居中，双体按实际战斗选择位置。\n'
             '「开始战斗」会创建新战斗，「应用调整」会从首回合重算现有排轴。\n\n'
             '编辑回合\n'
-            '依次左键两个头像可交换站位，右键点击头像可设置破盾、受击及角色专属特殊行动。\n'
+            '左键头像可交换站位。右键头像可设置破盾和受击次数。\n'
+            '鬼神化、总攻击、魔界骑兵启动、可怜切换形态位于头像右侧的专属图标。\n'
             '技能有分支或目标时会弹出选择提示框。左键点击头像右下角的目标徽章可以重新选择目标。\n'
             '点击「调整」可修改角色资源、DP、敌人和场地等。\n'
             '点击「下一回合」结算行动，「回到本回合」会移除之后的回合。\n'
@@ -1868,6 +1937,7 @@ class SimulationTab(QWidget):
             '用「导出模拟数据」保存设定和排轴，再用「导入模拟数据」可以恢复并继续编辑。\n'
             '「从HBRF导入」会以默认战斗设定重放单队排轴，导入后请检查并调整。\n\n'
             '目前暂未支持\n'
+            '不支持异时层双队伍排轴。\n'
             '敌方行动、敌方施加的增益和异常状态等尚未自动模拟。部分概率效果默认触发。'
         )
         try:
