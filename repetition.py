@@ -1,4 +1,4 @@
-from window_operation import click_in_game, find_window
+from window_operation import click_in_game
 from config import settings
 from config import positions as pos
 from config import templates as tpl
@@ -54,49 +54,6 @@ def repeat_fight(game, fight_config, times, ticket="stone", *, auto_mode="none")
         if fight_config is not None:
             fight(game, fight_config)
 
-# 改版后游戏内已经支持自动洗孔，本函数可暂时弃用
-# def wash_well(game, target_property, wash_rows=(1,2,3,4,6)):
-    
-#     def detect_property():
-#         resolution = settings.current_resolution
-#         region = (resolution[0]//3, resolution[1]//3, resolution[0]//3, resolution[1]//3)
-
-#         proper = detect_button(game, load_template(tpl.properties[target_property]), region=region)
-#         if proper and detect_button(game, load_template(tpl.properties["+3"]), region=region):
-#             return True
-#         else:
-#             return False
-        
-#     def wash_one_well():  # 此函数直接调用需要手动点进去再点出来
-#         repeat_count = 1
-#         while True:
-#             if detect_property():
-#                 break
-#             else:
-#                 click_in_game(game, pos.wash_well_config["reget"])
-#                 time.sleep(0.5)
-#                 repeat_count += 1
-#         log.info("总计洗孔 %d 次后成功", repeat_count)
-
-#     if not wash_rows:  # 空列表可以只洗一个孔
-#         wash_one_well()
-#     else:  # 指定洗哪些排
-#         position_x, position_y = pos.wash_well_config["first"]
-#         for y in wash_rows:
-#             dy = y-1
-#             for dx in range(3):
-#                 time.sleep(1)
-#                 click_in_game(game, (position_x+dx*pos.wash_well_config["dx"], position_y+dy*pos.wash_well_config["dy"]))
-#                 time.sleep(1)
-#                 if detect_property():
-#                     log.info("当前已经为目标属性")
-#                     click_in_game(game, pos.wash_well_config["reget"])  # 和取消同一个位置
-#                 else:
-#                     click_in_game(game, pos.wash_well_config["confirm"])
-#                     time.sleep(0.5)
-#                     wash_one_well()
-#                     click_in_game(game, pos.wash_well_config["confirm"])
-
 def card_game(game, times):
     def home_condition():
         pt = detect_button(game, load_template(tpl.home_cardgame_fig))
@@ -137,59 +94,5 @@ def card_game(game, times):
                    warning="战斗结束后没回到主界面")
         log.info("第 %d 次打牌刷取完成，总计用时约 %.1f 分钟", i + 1, (time.time() - start_time) / 60)
 
-# 已经刷完徽章，暂时不需要这个函数
-# def high_score_emblem(game, fight_config):
-#     fight(game, fight_config)
-#     time.sleep(5)
-#     wait_and_click(game, load_template(tpl.kaishi_fig), warning="no detection of button 开始.", click_blank=True)
-#     wait_and_click(game, load_template(tpl.OK_fig))
-#     wait_and_click(game, load_template(tpl.tiaozhan_fig), warning="no detection of button 挑战.")
-
-# 刷开局追击使用，打算更新到hbrf脚本和fight内部
-# def start_follow_up(game, fight_config_withoutOD, targetOD, max_time=50):
-#     def OD_condition():
-#         pt = detect_button(game, load_template(tpl.od_figs_big[0]))
-#         if pt:
-#             return pt
-#         else:
-#             click_in_game(game, pos.OD, sleep=False)
-
-#     try_time = 0
-#     for i in range(max_time):
-#         try_time += 1
-#         log.info("尝试第 %d 次", try_time)
-#         # 非后置OD战斗部分结束
-#         fight(game, fight_config_withoutOD)
-#         time.sleep(0.5)
-#         # 开OD
-#         wait_until(OD_condition,
-#                    interval=0.1, 
-#                    warning="未检测到OD按钮")
-#         time.sleep(0.1)
-#         # 点到目标OD结束凹追击，没有目标OD则开1OD返回重开
-#         if not wait_and_click(game, load_template(tpl.od_figs_big[targetOD-1]), timeout=2, interval=0.25, raise_error=False):
-#             time.sleep(0.5)
-#             wait_and_click(game, load_template(tpl.od_figs_big[0]))
-#             time.sleep(0.5)
-#             wait_and_click(game, load_template(tpl.back_fig))
-#             time.sleep(0.5)
-#             wait_and_click(game, load_template(tpl.retry_fig))
-#             time.sleep(0.5)
-#             wait_and_click(game, load_template(tpl.OK_fig))
-#             continue
-#         else:
-#             return try_time
-
 if __name__ == "__main__":
-    # position_monitor()
-
-    game = find_window()
-    # fight_config = parse_hbrf_file('scripts/OD3.hbrf')
-    # print(start_follow_up(game, fight_config, 3), "times total")
-    # repeat_fight(game, fight_config=None, times=6, ticket="ticket")  # stone, spare, ticket
-
-    # wash_well(game, "灵巧", wash_rows=(2))
-    settings.set_resolution(settings.detect_resolution(game))
-    card_game(game, 2)
-
-    # high_score_emblem(game, fight_config)
+    pass
