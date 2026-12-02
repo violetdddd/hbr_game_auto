@@ -1845,7 +1845,7 @@ class BattleTurn(QGroupBox):
             button.setIcon(QIcon(str(SPECIAL_ICON_DIR / SpecialActionDialog.ICONS[trigger])))
             button.setToolTip(SpecialActionDialog.SPECIAL_NAMES[trigger])
         button.setVisible(has_action)
-        has_ep = bool(style and style.english == 'NNanase')
+        has_ep = bool(position < 3 and style and style.english == 'NNanase')
         ep = member.get('ep', 0)
         if has_ep:
             value = f'EP\n{ep}'
