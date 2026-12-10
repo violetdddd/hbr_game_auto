@@ -205,13 +205,13 @@ def validate_hbrf(script: BattleScript):
                     raise ValueError(
                         f"非法技能目标: {move.target}"
                     )
-                if move.skill in (-1, 0) and move.target in range(1, 7):
+                if move.skill == 0 and move.target in range(1, 7):
                     raise ValueError(f"{action.label}: 普攻/指挥不能指定友方目标")
 
                 role = role_by_id[move.role]
 
-                if move.skill < -1:
-                    raise ValueError("技能编号不能小于-1")
+                if move.skill < 0:
+                    raise ValueError("技能编号不能小于0")
 
                 if move.skill > len(role.skills):
                     raise ValueError(
@@ -419,6 +419,8 @@ def load_hbrf(filepath) -> BattleScript:
                 )
 
             skill, target = values
+            if skill < 0:
+                skill = 0  # 兼容旧脚本里skill<0的还原默认攻击，导入时按不开技能处理
             # 旧脚本里的普攻友方目标原本不会执行，导入时按无目标处理
             if skill == 0 and target in range(1, 7):
                 target = 0

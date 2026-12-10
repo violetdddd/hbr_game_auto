@@ -84,10 +84,10 @@ def drag_in_game(game, trajectory, duration=0.4):
                     time.sleep(0.1)
                     try:
                         smooth_drag_to(abs_x1, abs_y1, abs_x2, abs_y2, duration)
-                        time.sleep(1)
+                        time.sleep(0.5)
                     finally:
                         pyautogui.mouseUp(button="left")
-                        time.sleep(0.5)
+                        time.sleep(0.2)
                     return
         time.sleep(0.2)
 

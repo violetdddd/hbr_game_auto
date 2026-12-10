@@ -5,7 +5,7 @@ from config import settings
 from config import positions as pos
 from config import templates as tpl
 from vision.images import load_template
-from window_operation import click_in_game, drag_in_game, find_window, capture_window, click_circle_in_game, fast_drag_in_game
+from window_operation import click_in_game, drag_in_game, find_window, capture_window, click_circle_in_game
 from utils import match_template, detect_button, wait_and_click, wait_until, wait_until_any_template
 from hbrf import model as mod
 from paths import SCRIPTS_DIR
@@ -98,16 +98,18 @@ def ensure_front(game, old_member_position, role, position):
     old_member_position[i], old_member_position[position] = old_member_position[position], old_member_position[i]
     return 
 
-def operate_skill_switch(game, member_pos, member_slot, skill_index, role_skill_num: dict):
+def operate_skill_switch(game, member_pos, member_slot, need_default_slot_action, skill_index, role_skill_num: dict):
     """
     已经在前排的角色使用此函数进行技能属性切换
     """
+    # 点击角色
     click_in_game(game, pos.member[member_pos])
     # 获取该角色最大技能数
     role_skill_max = role_skill_num[member_slot]
     # 保证回到最上方
-    if role_skill_max > 3:
-        fast_drag_in_game(game, pos.skill_back_drug)
+    if need_default_slot_action and need_default_slot_action.get(member_slot, 0) > 3:
+        click_in_game(game, pos.skill_123[0])
+        click_in_game(game, pos.member[member_pos])
     if skill_index in (1,2,3):
         if role_skill_max == 1:
             click_in_game(game, pos.switch_skills[1])
@@ -135,7 +137,7 @@ def operate_role_button(game, button: str, member_position):
     wait_and_click(game, load_template(tpl.ROLE_BUTTON_CONFIG[button]), warning=f"未匹配到{button}按钮")
     time.sleep(3)
 
-def operate_one_turn(game, old_member_position, role_skill_num: dict, action: mod.BattleTurn, special_actions_after_od: list, need_od_check=False):
+def operate_one_turn(game, old_member_position, need_default_slot_action, role_skill_num: dict, action: mod.BattleTurn, special_actions_after_od: list, need_od_check=False):
     """
     操作游戏一回合，包含前置OD、调整位置、选择技能、后置OD
     """
@@ -159,16 +161,21 @@ def operate_one_turn(game, old_member_position, role_skill_num: dict, action: mo
         for i in range(3):  # 前排的3名角色
             skill_position = skills_setting[i][0]
             target_position = skills_setting[i][1]
+            member_slot = member_position_output[i]
+            needs_reset = member_slot in need_default_slot_action
             if skill_position > 0:  # 不是普通攻击
                 # 点击角色
                 click_in_game(game, pos.member[i])
 
                 # 选择技能
                 # 获取该角色最大技能数，支持任意数量的技能，此处不是普攻
-                role_skill_max = role_skill_num[member_position_output[i]]
-                # 保证回到最上方
-                if role_skill_max > 3:
-                    fast_drag_in_game(game, pos.skill_back_drug)
+                role_skill_max = role_skill_num[member_slot]
+                # 上回合技能超过3不在第一页就需要保证回到最上方，通过还原普通攻击实现
+                if needs_reset and need_default_slot_action[member_slot] > 3:
+                    # 点击普通攻击
+                    click_in_game(game, pos.skill_123[0])
+                    # 点击角色
+                    click_in_game(game, pos.member[i])
                 if skill_position <= 3:  # 不需要滑动
                     if role_skill_max == 1:
                         click_in_game(game, pos.skill_123[2])
@@ -197,8 +204,8 @@ def operate_one_turn(game, old_member_position, role_skill_num: dict, action: mo
 
             # 普通攻击
             else:
-                # 默认行动或无行动，无需操作
-                if skill_position == 0 and target_position not in {7,8,9}:
+                # 默认行动仅在需要还原（上回合使用任何技能均需要还原）或指定敌方目标时点击
+                if not needs_reset and target_position not in {7,8,9}:
                     continue
                 # 需要还原普通行动或普通行动需要有目标
                 # 点击角色
@@ -231,6 +238,10 @@ def operate_one_turn(game, old_member_position, role_skill_num: dict, action: mo
     OD_mode = action.od
     new_member_position = [move.role for move in action.actions]
     skills_setting = [(move.skill, move.target) for move in action.actions]
+    if OD_mode > 0:
+        next_need_default_slot_action = {move.role: move.skill for move in action.actions if move.skill > 0}
+    else:
+        next_need_default_slot_action = {}
 
     # V4改版后的前置OD
     if OD_mode < 0:
@@ -354,7 +365,7 @@ def operate_one_turn(game, old_member_position, role_skill_num: dict, action: mo
                 wait_until(lambda: detect_start_button(game), 
                            warning="开OD后未匹配到回合结束按钮")
 
-    return member_position_output
+    return member_position_output, next_need_default_slot_action
 
 def fight(game, script: mod.BattleScript, auto_mode="none"):
     if auto_mode not in ("off", "full", "normal", "none"):
@@ -385,6 +396,8 @@ def fight(game, script: mod.BattleScript, auto_mode="none"):
     need_od_check = False
     # 在前置od后发动的操作需要用一个队列保存
     special_actions_after_od = []
+    # 记录上回合需要还原的技能位置，避免每次都还原
+    need_default_slot_action = {}
 
     for action in script.actions:
         if auto_pending and not isinstance(action, mod.SkipEvent):
@@ -407,6 +420,8 @@ def fight(game, script: mod.BattleScript, auto_mode="none"):
                 time.sleep(3)
 
         elif isinstance(action, mod.TeamEvent):  # 更改current_team
+            if action.team != current_team:
+                need_default_slot_action = {}
             current_team = action.team
             log.info("当前战斗队伍为：队伍%d", current_team)
 
@@ -440,7 +455,7 @@ def fight(game, script: mod.BattleScript, auto_mode="none"):
             local_slot = local_role(action.role)
             ensure_front(game, team_positions[current_team], local_slot, action.position)
             # 如果角色本来就在前排
-            operate_skill_switch(game, action.position, local_slot, action.skill, team_skill_nums[current_team])
+            operate_skill_switch(game, action.position, local_slot, need_default_slot_action, action.skill, team_skill_nums[current_team])
 
         elif isinstance(action, mod.SpecialGlobalButton):
             # 在前置od前可以直接发动
@@ -484,9 +499,10 @@ def fight(game, script: mod.BattleScript, auto_mode="none"):
                 else:
                     log.info("%s 回合凹 OD%d 成功，当前为 OD%d，继续战斗", action.label, od_check, current_od)
 
-            team_positions[current_team] = operate_one_turn(
+            team_positions[current_team], need_default_slot_action = operate_one_turn(
                 game=game, 
                 old_member_position=team_positions[current_team].copy(), 
+                need_default_slot_action=need_default_slot_action,
                 role_skill_num=team_skill_nums[current_team],
                 action=local_action,
                 special_actions_after_od=special_actions_after_od,

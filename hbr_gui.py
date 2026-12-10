@@ -499,8 +499,6 @@ class TurnRow(QGroupBox):
         s.blockSignals(True)
         s.clear()
         s.addItem(self.editor.catalog.skill_label(default) + '/无', default)
-        restore = '还原指挥行动' if default == '指揮行動' else '还原普通攻击'
-        s.addItem(restore, restore)
         # 添加其他skill
         for name in self.editor.catalog.hbrf_skills_for(style):
             if name != default: s.addItem(self.editor.catalog.skill_label(name), name)
@@ -517,8 +515,8 @@ class TurnRow(QGroupBox):
         if target is None: target = t.currentData()
         t.blockSignals(True)
         t.clear(); t.addItem('无目标', None)
-        command = skill in ('指揮行動', '还原指挥行动')
-        if not command and skill not in ('普通攻击', '还原普通攻击'):
+        command = skill == '指揮行動'
+        if not command and skill != '普通攻击':
             for local, slot in enumerate(self.editor.team_indices(self.team), 1):
                 if self.editor.slots[slot]:
                     t.addItem(f'{local} · {self.editor.nickname(slot + 1)}', slot + 1)
@@ -1692,10 +1690,7 @@ class MainWindow(QMainWindow):
                 moves=[]
                 for mv in a.actions:
                     role_index = mv.role - 1
-                    if mv.skill == -1:
-                        default = self.catalog.default_action(chosen[role_index])
-                        text = '还原指挥行动' if default == '指揮行動' else '还原普通攻击'
-                    elif mv.skill == 0: text = self.catalog.default_action(chosen[role_index])
+                    if mv.skill == 0: text = self.catalog.default_action(chosen[role_index])
                     else:
                         value = script.roles[role_index].skills[mv.skill-1]
                         text = active.get((mv.role,mv.skill), value.split('/',1)[0])
@@ -1756,11 +1751,8 @@ class MainWindow(QMainWindow):
                 if slot in seen: raise ValueError(f'{row.label_text()}：角色重复')
                 seen.add(slot)
                 style=self.slots[slot-1]
-                if skill in ('指揮行動', '还原指挥行动'):
+                if skill == '指揮行動':
                     if target is not None: raise ValueError(f'{row.label_text()}：指挥行动不能指定目标')
-                elif skill == '还原普通攻击':
-                    if self.catalog.default_action(style) != '普通攻击':
-                        raise ValueError(f'{row.label_text()}：{self.nickname(slot)}不能还原普通攻击')
                 elif skill == '普通攻击':
                     pass
                 else:
@@ -1840,9 +1832,7 @@ class MainWindow(QMainWindow):
                 new_slot=slot_map[slot]; style=self.slots[slot-1]
                 default=self.catalog.default_action(style)
                 # 默认技能，不存在技能列表中，skill_id设为0
-                if skill in ('还原普通攻击', '还原指挥行动'):
-                    skill_id=-1
-                elif skill in (default,'普通攻击'):
+                if skill in (default,'普通攻击'):
                     skill_id=0
                 # 其他需要使用的技能
                 else:

@@ -2413,7 +2413,7 @@ class SimulationTab(QWidget):
                     order[index], order[position] = order[position], order[index]
                 for move in entry.actions:
                     slot = move.role - 1
-                    if move.skill in (-1, 0):
+                    if move.skill == 0:
                         if move.target in (7, 8, 9):
                             actions[slot] = {'id': 1, 'name': '普通攻击', 'user_selected': None,
                                              'target': {'type': 'enemy', 'slot': move.target - 7},
