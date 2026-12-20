@@ -22,8 +22,12 @@ def find_window(title=None):
     return windows[0]  # 取第一个匹配窗口
 
 # 2. 定义函数：点击窗口内某个坐标（相对左上角）
-def click_in_game(game, position, jitter = 10, sleep=True, sleep_time=None):
+def click_in_game(game, position, jitter=10, sleep=True, sleep_time=None, offset_x=0, offset_y=0):
+    """position 已是当前分辨率坐标，仅缩放基于 1920×1200 的点击偏移。"""
     x, y = position
+    dx, dy = pos.scale_position((offset_x, offset_y))
+    x += dx
+    y += dy
 
     # 先经过一定延迟再点击
     if sleep:

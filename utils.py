@@ -75,7 +75,7 @@ def wait_until(condition, timeout=60, interval=0.2, warning="", raise_error=True
 def wait_and_click(game, template, timeout=5*60, interval=0.2,
                    region=(0,0,0,0), threshold=0.8,
                    warning="", raise_error=True,
-                   click_blank=False, click_wait_time=0):
+                   click_blank=False, click_wait_time=0, offset_x=0, offset_y=0):
     """ 
     检测目标图片并点击该按钮
     可设置超时检测时常、报错语句、等待是是否点击空白处、检测间隔时间、检测区域
@@ -90,7 +90,7 @@ def wait_and_click(game, template, timeout=5*60, interval=0.2,
 
         if pos:
             time.sleep(click_wait_time)
-            click_in_game(game, pos)
+            click_in_game(game, pos, offset_x=offset_x, offset_y=offset_y)
             return pos
 
         if click_blank:

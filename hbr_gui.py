@@ -20,8 +20,10 @@ from PySide6.QtGui import QIcon, QPixmap, QPainter, QPainterPath
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QLabel, QPushButton, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QScrollArea,
     QFileDialog, QMessageBox, QDialog, QCheckBox, QGroupBox,
-    QTabWidget, QTabBar, QTextEdit, QFormLayout, QInputDialog, QSizePolicy)
+    QTabWidget, QTabBar, QTextEdit, QFormLayout, QInputDialog, QSizePolicy,
+    QDialogButtonBox)
 from config import settings
+from config.cards import CARD_DESCRIPTIONS
 from updater import APP_VERSION, install_after_exit, is_update_ready, prepare_update
 
 from paths import APP_DIR, ROOT_DIR, SCRIPTS_DIR
@@ -229,6 +231,88 @@ class NoWheelComboBox(QComboBox):
 ELEMENT = {"Fire": "火", "Ice": "冰", "Thunder": "雷", "Dark": "暗", "Light": "光", "Void": "虚"}
 def element_zh(element):
     return ELEMENT.get(element, "无")
+
+ENCOUNTER_CARDS = ROOT / 'assets' / 'encounter'
+
+
+def card_name(filename):
+    return CARD_DESCRIPTIONS.get(filename, Path(filename).stem) if filename else '任意'
+
+
+def card_names(filenames):
+    return '、'.join(card_name(name) for name in filenames) or '任意'
+
+
+class EncounterCardButton(QPushButton):
+    def __init__(self, source):
+        super().__init__()
+        ratio = 2
+        size = source.size().scaled(300, 280, Qt.AspectRatioMode.KeepAspectRatio)
+        self.preview = source.scaled(size * ratio, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+        self.preview.setDevicePixelRatio(ratio)
+        self.setFixedSize(size + QSize(6, 6))
+        self.setCheckable(True)
+        self.setStyleSheet('QPushButton {padding: 0; border-radius: 0; border: 3px solid transparent;}'
+                           'QPushButton:checked {border-color: #1976e8;}')
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(self.rect().adjusted(3, 3, -3, -3), self.preview)
+        painter.end()
+
+
+class EncounterCardDialog(QDialog):
+    def __init__(self, parent, phase, selected):
+        super().__init__(parent)
+        self.setWindowTitle(f'P{phase} · 选择卡牌效果')
+        self.resize(810, 670)
+        self.filenames = list(selected)
+        self.card_buttons = []
+        layout = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        panel = QWidget()
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(3, 3, 3, 3)
+        grid.setSpacing(4)
+        grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        scroll.setWidget(panel)
+        layout.addWidget(scroll)
+        for path in sorted(ENCOUNTER_CARDS.glob('*.png')):
+            pixmap = QPixmap(str(path))
+            if pixmap.isNull():
+                continue
+            button = EncounterCardButton(pixmap)
+            button.setToolTip(card_name(path.name))
+            button.setAccessibleName(card_name(path.name))
+            button.setChecked(path.name in selected)
+            button.toggled.connect(lambda checked, name=path.name: self.toggle_card(name, checked))
+            self.card_buttons.append(button)
+            grid.addWidget(button, *divmod(grid.count(), 4))
+        if not grid.count():
+            grid.addWidget(QLabel('暂无可用卡牌，请将 PNG 放入 assets/encounter 文件夹。'), 0, 0)
+        buttons = QDialogButtonBox()
+        buttons.addButton('清除选择', QDialogButtonBox.ButtonRole.ResetRole).clicked.connect(self.clear_cards)
+        buttons.addButton('取消', QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton('确定', QDialogButtonBox.ButtonRole.AcceptRole).setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def toggle_card(self, name, checked):
+        if checked:
+            self.filenames.append(name)
+        else:
+            self.filenames.remove(name)
+
+    def clear_cards(self):
+        for button in self.card_buttons:
+            button.setChecked(False)
+        self.filenames.clear()
+
 
 class StyleDialog(QDialog):
     # Only dropdown filters persist between dialog instances; keyword searches do not.
@@ -693,16 +777,18 @@ class EventRow(QGroupBox):
     move_requested = Signal(object, int)
 
     def __init__(self, kind, state=None, available=None):
-        super().__init__('异时层行动' if kind == 'yishi' else '特殊回合行动')
+        super().__init__('特殊模式行动' if kind in ('yishi', 'phase') else '特殊角色行动')
         self.kind = kind
         state = state or {}
         self.team = state.get('team', 1)
         if kind == 'special':
-            self.setTitle(f'特殊回合行动 · 队伍{self.team}')
+            self.setTitle(f'特殊角色行动 · 队伍{self.team}')
         layout = QHBoxLayout(self)
-        layout.addWidget(QLabel('行动'))
+        layout.addWidget(QLabel('阶段' if kind == 'phase' else '行动'))
         self.action = NoWheelComboBox()
-        # 异时层行动
+        if kind == 'phase':
+            for n in range(1, 6):
+                self.action.addItem(f'P{n}', n)
         if kind == 'yishi':
             self.action.addItem('跳过剧情', 'skip')
             self.action.addItem('切换队伍', 'change')
@@ -794,19 +880,23 @@ class Worker(QThread):
     log_text = Signal(str)
     finished_text = Signal(str)
 
-    def __init__(self, path, repeated, count, ticket, auto_mode, title, mode='battle'):
+    def __init__(self, path, repeated, count, ticket, auto_mode, title, mode='battle', cards=None,
+                 no_card_policy='restart'):
         super().__init__()
-        self.mode = mode  # battle 对应普通战斗，card 对应技术模拟战
-        self.args = ([str(count), title] if mode == 'card' else
-                     [str(path), str(int(repeated)), str(count), ticket,
-                      auto_mode, title])
+        self.mode = mode
+        if mode == 'encounter':
+            self.args = [str(path), auto_mode, title, json.dumps(cards, ensure_ascii=False), no_card_policy]
+        elif mode == 'card':
+            self.args = [str(count), title]
+        else:
+            self.args = [str(path), str(int(repeated)), str(count), ticket, auto_mode, title]
         self.process = None
         self.stopping = False
 
     def run(self):
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0
-        # 两种运行入口分别启动独立子进程，避免中断时直接终止 GUI 线程
-        entry = 'run_card_game.py' if self.mode == 'card' else 'run_battle.py'
+        entry = {'card': 'run_card_game.py', 'battle': 'run_battle.py',
+                 'encounter': 'run_encounter.py'}[self.mode]
         # 打包后用同一个 EXE 的子命令进入工作模式，不再执行独立的 py 文件
         if getattr(sys, 'frozen', False):
             cmd = [sys.executable, '--hbr-worker', self.mode, *self.args]
@@ -825,6 +915,8 @@ class Worker(QThread):
             code = self.process.wait()
             if self.stopping:
                 self.finished_text.emit('打牌已终止' if self.mode == 'card' else '战斗已终止')
+            elif self.mode == 'encounter' and code == 20:
+                self.finished_text.emit('刷新次数已用完，未找到目标卡牌，已终止自动战斗。')
             elif code == 0:
                 self.finished_text.emit('执行完成')
             else:
@@ -879,7 +971,7 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(edit)
         # 新建、打开、保存工具栏
         toolbar = QHBoxLayout()
-        for title, callback in [('新建',self.new),('打开 HBRF',self.open_file),('打开 SAV',self.open_sav),('打开 jpg',self.open_jpg),('保存',self.save),('另存为',lambda: self.save(True))]:
+        for title, callback in [('新建',self.new),('打开 HBRF',self.open_file),('打开 SAV',self.open_sav),('打开 jpg',self.open_jpg),('打开遭遇战脚本',self.open_encounter),('保存',self.save),('另存为',lambda: self.save(True))]:
             b = QPushButton(title); b.clicked.connect(callback); toolbar.addWidget(b)
         toolbar.addStretch(); root.addLayout(toolbar)
         # 双队伍槽位 Tab。界面始终只显示当前队伍的6个槽位。
@@ -894,6 +986,11 @@ class MainWindow(QMainWindow):
         slots_layout = QHBoxLayout(slots_box)
         self.slot_buttons = []
         self.slot_swap_source = None  # 储存第一次点击的角色
+        self.encounter = False
+        self.mode_box = NoWheelComboBox()
+        self.mode_box.addItems(['普通战斗', '遭遇战'])
+        self.mode_box.activated.connect(self.change_mode)
+        toolbar.addWidget(self.mode_box)
         self.editor_tips = QPushButton('温馨提示')
         self.editor_tips.setStyleSheet('' if settings.tips_seen('editor') else settings.TIPS_STYLE)
         self.editor_tips.clicked.connect(self.show_editor_tips)
@@ -919,7 +1016,7 @@ class MainWindow(QMainWindow):
         self.scroll.setWidget(self.rows_holder); root.addWidget(self.scroll)
         # 添加底部行动按钮：左侧追加一个行动，右侧按指定序号批量插入
         add_actions = QHBoxLayout()
-        for title, kind in [('异时层行动', 'yishi'), ('添加回合', 'turn'), ('特殊回合行动', 'special')]:
+        for title, kind in [('特殊模式行动', 'yishi'), ('添加回合', 'turn'), ('特殊角色行动', 'special')]:
             button_pair = QHBoxLayout()
             button_pair.setSpacing(0)  # 两个按钮紧贴
             b = QPushButton('＋ ' + title)
@@ -930,7 +1027,7 @@ class MainWindow(QMainWindow):
             batch.clicked.connect(lambda _=False, k=kind: self.batch_add_rows(k))
             button_pair.addWidget(b, 7)
             button_pair.addWidget(batch, 3)
-            add_actions.addLayout(button_pair, 1 if kind != 'turn' else 2)
+            add_actions.addLayout(button_pair, 1)
         root.addLayout(add_actions)
         root.addWidget(QLabel('源代码与github仓库：https://github.com/violetdddd/hbr_game_auto'))
         # 普通战斗 tab，先设置窗口权限与脚本，再选择单次或重复战斗
@@ -1063,6 +1160,7 @@ class MainWindow(QMainWindow):
         card_form.addRow(self.card_stop_button)
         self.card_log = QTextEdit(); self.card_log.setReadOnly(True)
         card_form.addRow('当前运行状态', self.card_log)
+        tabs.addTab(self.make_encounter_tab(config), '遭遇战')
         # 战斗模拟：独立界面，Simulation 结算器后续接入
         from simulation_gui import SimulationTab
         self.simulation_tab = SimulationTab(self.catalog, StyleDialog, round_pixmap)
@@ -1109,6 +1207,84 @@ class MainWindow(QMainWindow):
         # 左侧没有重复次数和体力类型，按右侧实际内容高度补齐
         single_box.setMinimumHeight(repeat_box.sizeHint().height())
 
+    def make_encounter_tab(self, config):
+        tab = QWidget()
+        form = QFormLayout(tab)
+        self.encounter_title = QLineEdit(config['window_title'])
+        form.addRow('游戏窗口标题', self.encounter_title)
+        form.addRow('当前权限', QLabel('管理员：' + ('是' if self.is_admin() else '否')))
+        admin = QPushButton('以管理员身份重启 GUI（Windows）')
+        admin.clicked.connect(self.restart_admin)
+        form.addRow(admin)
+        test = QPushButton('寻找并激活窗口（程序自动操作时请保持游戏窗口处于激活的焦点状态，窗口未激活时会暂停操作）')
+        test.clicked.connect(lambda: self.test_window(self.encounter_title, self.encounter_log))
+        form.addRow(test)
+        self.encounter_path = QLineEdit()
+        self.encounter_path.setPlaceholderText('请指定包含遭遇战脚本的文件夹')
+        choose = QPushButton('选择文件夹')
+        choose.clicked.connect(self.select_encounter_folder)
+        path_row = QHBoxLayout()
+        path_row.addWidget(self.encounter_path)
+        path_row.addWidget(choose)
+        form.addRow('遭遇战脚本', path_row)
+        self.encounter_auto = QComboBox()
+        for i in range(self.auto_mode.count()):
+            self.encounter_auto.addItem(self.auto_mode.itemText(i), self.auto_mode.itemData(i))
+        form.addRow('自动战斗设置', self.encounter_auto)
+        group = QGroupBox('卡牌选择设置')
+        grid = QGridLayout(group)
+        grid.setColumnStretch(1, 1)
+        self.encounter_cards = [[] for _ in range(4)]
+        self.encounter_labels = []
+        for i in range(4):
+            grid.addWidget(QLabel(f'P{i+1}'), i, 0)
+            label = QLabel(card_name(None))
+            label.setWordWrap(True)
+            self.encounter_labels.append(label)
+            grid.addWidget(label, i, 1)
+            add = QPushButton('＋')
+            add.setFixedWidth(44)
+            add.clicked.connect(lambda _, index=i: self.choose_encounter_card(index))
+            grid.addWidget(add, i, 2)
+        form.addRow(group)
+        self.no_card_policy = QComboBox()
+        self.no_card_policy.addItem('自动退出并重新开始', 'restart')
+        self.no_card_policy.addItem('终止自动战斗', 'stop')
+        self.no_card_policy.addItem('前3阶段重新开始，P4任意选卡后继续运行', 'restart_except_p4')
+        self.no_card_policy.setToolTip('P1～P4 共用 5 次刷新机会。')
+        form.addRow('无目标卡牌时', self.no_card_policy)
+        start = QPushButton('执行自动战斗')
+        start.clicked.connect(self.start_encounter)
+        form.addRow(start)
+        self.encounter_stop_button = QPushButton('终止当前战斗')
+        self.encounter_stop_button.setEnabled(False)
+        self.encounter_stop_button.clicked.connect(self.stop_run)
+        form.addRow(self.encounter_stop_button)
+        self.encounter_log = QTextEdit()
+        self.encounter_log.setReadOnly(True)
+        self.encounter_log.setPlaceholderText('从左到右选择首张符合条件的卡牌，未指定时使用游戏自动选牌。')
+        form.addRow('当前运行状态', self.encounter_log)
+        return tab
+
+    def choose_encounter_card(self, index):
+        dialog = EncounterCardDialog(self, index + 1, self.encounter_cards[index])
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.encounter_cards[index] = dialog.filenames
+            self.encounter_labels[index].setText(card_names(dialog.filenames))
+
+    def select_encounter_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, '选择遭遇战脚本文件夹', str(SCRIPTS))
+        if not folder:
+            return
+        from hbrf.encounter import load_phases
+        try:
+            phases = load_phases(Path(folder))
+        except Exception as error:
+            QMessageBox.warning(self, '读取遭遇战脚本失败', str(error))
+            return
+        self.encounter_path.setText(folder)
+        self.show_run_roles(folder, self.encounter_log, phases[0])
+
     def make_settings_tab(self, config):
         page = QWidget()
         form = QFormLayout(page)
@@ -1147,11 +1323,21 @@ class MainWindow(QMainWindow):
         update_cancel.setText('关闭')
         update_box.setEscapeButton(update_cancel)
         update_box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        release_summary = ''
+
+        def display_release(version, notes):
+            nonlocal release_summary
+            notes = notes or '该版本未提供更新说明。'
+            preview = '\n'.join(notes.splitlines()[:6])[:300].rstrip()
+            expanded = preview != notes.replace('\r\n', '\n')
+            release_summary = f'v{version} 更新说明\n{preview}' + ('…' if expanded else '')
+            update_box.setInformativeText(release_summary + '\n\n关闭此窗口后，下载会继续在后台进行。')
+            update_box.setDetailedText(notes if expanded else '')
 
         def finish_update(title, message, icon=QMessageBox.Icon.Information):
             update_box.setWindowTitle(title)
             update_box.setText(message)
-            update_box.setInformativeText('')
+            update_box.setInformativeText(release_summary)
             update_box.setIcon(icon)
             installing = bool(update_box.property('updateStaging'))
             update_ok.setVisible(installing)
@@ -1165,6 +1351,9 @@ class MainWindow(QMainWindow):
                     event, value = update_result.get_nowait()
                 except Empty:
                     return
+                if event == 'release':
+                    display_release(*value)
+                    continue
                 if event == 'progress':
                     update_box.setText(value)
                     continue
@@ -1205,6 +1394,7 @@ class MainWindow(QMainWindow):
             QApplication.quit()
 
         def start_update():
+            nonlocal release_summary
             if update_timer.isActive():
                 update_box.show()
                 return
@@ -1214,19 +1404,24 @@ class MainWindow(QMainWindow):
                     finish_update('更新已就绪', '点击「退出并安装」，完成后请重新打开 HBRTool。')
                     return
                 update_box.setProperty('updateStaging', None)
+            release_summary = ''
+            update_box.setDetailedText('')
             if self.worker and self.worker.isRunning():
                 finish_update('更新失败', '请先结束当前自动化任务，再检查更新。', QMessageBox.Icon.Warning)
                 return
 
             def run_update():
                 try:
-                    staging = prepare_update(lambda value: update_result.put(('progress', value)))
+                    staging = prepare_update(
+                        lambda value: update_result.put(('progress', value)),
+                        on_release=lambda version, notes: update_result.put(('release', (version, notes))),
+                    )
                     update_result.put(('done', staging))
                 except Exception as error:
                     update_result.put(('error', error))
 
             update_box.setWindowTitle('检查更新')
-            update_box.setText('连接github')
+            update_box.setText('正在连接 GitHub…')
             update_box.setInformativeText('关闭此窗口后，检查和下载会继续在后台进行。')
             update_box.setIcon(QMessageBox.Icon.Information)
             update_ok.hide()
@@ -1254,7 +1449,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, '无法保存设置', str(error))
                 return
             if key == 'window_title':
-                for widget in (self.window_title, self.card_window_title):
+                for widget in (self.window_title, self.card_window_title, self.encounter_title):
                     if widget.text() == config[key]:
                         widget.setText(value)
             config[key] = value
@@ -1271,7 +1466,39 @@ class MainWindow(QMainWindow):
         return page
 
     # 调整可使用的team角色
+    def set_mode(self, encounter):
+        self.encounter = encounter
+        self.mode_box.setCurrentIndex(int(encounter))
+
+    def change_mode(self, index):
+        if bool(index) == self.encounter:
+            return
+        message = ('将删除所有异时层行动、二队行动和二队角色（包括昵称），并在开头添加 P1。若仅编辑了二队，其内容将全部清空。'
+                   if index else '将删除所有遭遇战阶段标记，保留战斗回合和特殊角色行动，并恢复空二队。')
+        if QMessageBox.question(self, '切换战斗模式', message + '是否继续？',
+                                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Ok:
+            self.set_mode(self.encounter)
+            return
+        self.team_tabs.setCurrentIndex(0)
+        self.clear_slot_swap()
+        for row in list(self.rows):
+            if row.team == 2 or (isinstance(row, EventRow) and row.kind in ('phase', 'yishi')):
+                self.remove_row(row)
+        self.slots[6:] = [None] * 6
+        self.nicknames[6:] = [''] * 6
+        self.current_path = None
+        self.set_mode(bool(index))
+        if index:
+            self.add_row(index=0, kind='phase', scroll=False)
+        self.refresh_slots()
+        self.refresh_row_team_states()
+
     def on_team_tab_changed(self, index):
+        if index and self.encounter:
+            self.team_tabs.setCurrentIndex(0)
+            QMessageBox.information(self, '遭遇战', '遭遇战模式不支持第二队伍。')
+            return
         self.current_team = index + 1  # 修改current_team，1和2
         self.clear_slot_swap()
         self.refresh_slots()  # 修改6个slot
@@ -1294,8 +1521,9 @@ class MainWindow(QMainWindow):
             self, '温馨提示',
             '左键选择风格，右键可交换队伍位置。\n'
             '每回合需要填写三名前排角色、技能、目标、OD以及凹追击的OD检查等行动。\n'
-            '从「特殊回合行动」添加切换姿态、鬼神化、魔界骑兵或总攻击。\n'
-            '支持「异时层行动」以及双队脚本。骨龙自动换队不需要添加「切换队伍」来点击游戏内按钮。\n'
+            '从「特殊角色行动」添加切换姿态、鬼神化、魔界骑兵或总攻击。\n'
+            '支持「特殊模式行动」以及双队脚本。骨龙自动换队不需要添加「切换队伍」来点击游戏内按钮。\n'
+            '遭遇战模式首次保存或另存为时，请在系统窗口中新建并命名文件夹，或选择已有的遭遇战文件夹进行覆盖保存。\n'
             '请自行确认技能和OD的发动条件，编辑器不会进行检查，条件不满足可能会偏离预期结果。\n'
             '保存为 HBRF 后在普通战斗页面选择对应脚本，点击「打印技能顺序」，严格按日志中的顺序和数量装备技能。\n'
             '自动战斗中请尽量不要操作电脑，保证游戏窗口处于激活的焦点状态，否则运行将暂停。\n'
@@ -1435,11 +1663,16 @@ class MainWindow(QMainWindow):
 
     # 新增一行，默认turn，连接删除复制移动行的功能，有index则可以在目标位置插入行
     def add_row(self, state=None, index=None, kind='turn', scroll=True):
+        if kind == 'yishi' and self.encounter:
+            kind = 'phase'
+        if kind == 'phase' and state is None:
+            count = sum(isinstance(r, EventRow) and r.kind == 'phase' for r in self.rows)
+            state = {'action': min(count + 1, 5)}
         if kind == 'special':
             state = {'team': self.current_team, **(state or {})}
         available = self.available_special_buttons(state['team']) if kind == 'special' else None
         if kind == 'special' and not available:
-            QMessageBox.information(self, '无法添加特殊回合行动', '请先在该队伍中选择可以使用特殊行动的风格。')
+            QMessageBox.information(self, '无法添加特殊角色行动', '请先在该队伍中选择可以使用特殊行动的风格。')
             return None
         if kind == 'turn':
             row = TurnRow(self, state)
@@ -1464,10 +1697,10 @@ class MainWindow(QMainWindow):
 
     # 按原有行动序号批量插入：1 表示原第 1 行之前，超过原行数则追加到末尾
     def batch_add_rows(self, kind):
-        # 特殊回合行动需要队伍支持；先检查，避免弹窗输入后只插入一部分
+        # 特殊角色行动需要队伍支持；先检查，避免弹窗输入后只插入一部分
         if kind == 'special' and not self.available_special_buttons(self.current_team):
             QMessageBox.information(
-                self, '无法添加特殊回合行动',
+                self, '无法添加特殊角色行动',
                 '请先在该队伍中选择可以使用特殊行动的风格。'
             )
             return
@@ -1507,6 +1740,7 @@ class MainWindow(QMainWindow):
 
     # 新建页面，全部清除后加一行空turn row
     def new(self):
+        self.set_mode(False)
         self.current_path = None; self.slots = [None]*12; self.nicknames=['']*12; self.other_actions=[]
         self.current_team = 1
         self.team_tabs.blockSignals(True)
@@ -1546,6 +1780,9 @@ class MainWindow(QMainWindow):
         )
         if not output_path: return
         try:
+            from hbrf import encounter
+            if encounter.marked(Path(output_path).parent):
+                raise ValueError('无法向遭遇战文件夹单独保存 HBRF 文件')
             # 直接调用转换模块，保留未匹配技能/风格的警告
             from hbrf.axisWebsite.sav_to_hbrf import main as convert_sav
             converted, warnings = convert_sav(sav_path, output_path=output_path)
@@ -1578,6 +1815,9 @@ class MainWindow(QMainWindow):
         )
         if not output_path: return
         try:
+            from hbrf import encounter
+            if encounter.marked(Path(output_path).parent):
+                raise ValueError('无法向遭遇战文件夹单独保存 HBRF 文件')
             # 直接调用转换模块，保留未匹配技能/风格的警告
             from hbrf.axletool.axle_jpg_to_hbrf import main as convert_jpg
             converted, warnings = convert_jpg(jpg_path, output_path=output_path)
@@ -1592,15 +1832,33 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, 'jpg 转换失败', str(e))
 
     # 打开 HBRF；指定 path 时复用原来的解析流程，不再弹出文件选择框
+    def open_encounter(self):
+        folder = QFileDialog.getExistingDirectory(self, '打开遭遇战脚本', str(SCRIPTS))
+        if folder:
+            self._read_editor(Path(folder), True)
+
     def open_file(self, path=None):
         # 用户取消选择时path为空
         if not isinstance(path, (str, Path)):
             path, _ = QFileDialog.getOpenFileName(self, '打开 HBRF', str(SCRIPTS), 'HBRF (*.hbrf);;All files (*)')
         if not path: return
+        from hbrf import encounter
+        path = Path(path)
+        if encounter.marked(path.parent):
+            if QMessageBox.question(self, '遭遇战', '无法单独打开阶段文件。是否打开完整遭遇战脚本？') == QMessageBox.StandardButton.Yes:
+                self._read_editor(path.parent, True)
+            return
+        self._read_editor(path, False)
+
+    def _read_editor(self, path, grouped):
         try:
-            from hbrf import model as m
-            script = m.load_hbrf(path)  # 调用model的load_hbrf生成BattleScript类
-            notes = self._style_notes(path)  # 获得注释中的风格元数据
+            from hbrf import encounter, model as m
+            if grouped:
+                script, starts = encounter.load(path)
+                notes = self._style_notes(path / 'P1.hbrf')
+            else:
+                script, starts = m.load_hbrf(path), {}
+                notes = self._style_notes(path)
             chosen = [None] * 12  # list[Style]
             loaded_nicknames = [''] * 12
             occupied = set()
@@ -1637,6 +1895,7 @@ class MainWindow(QMainWindow):
 
             # 新建并从0开始恢复每一行行动
             self.new()
+            self.set_mode(grouped)
             self.current_path = Path(path)
             self.slots, self.nicknames = chosen, loaded_nicknames
             self.refresh_slots()
@@ -1650,7 +1909,9 @@ class MainWindow(QMainWindow):
             # 还原每一行行动
             current_team = 1
             check_next_turn = False  # CheckOD 对应下一条 BattleTurn
-            for a in script.actions:
+            for offset, a in enumerate(script.actions):
+                if offset in starts:
+                    self.add_row({'action': starts[offset]}, kind='phase', scroll=False)
                 if isinstance(a, getattr(m, 'TeamEvent', ())):
                     current_team = a.team
                     continue
@@ -1705,13 +1966,26 @@ class MainWindow(QMainWindow):
                 check_next_turn = False
             self.team_tabs.setCurrentIndex(0)
             self.refresh_slots(); self.refresh_row_team_states(); self.refresh_special_rows()
-            self.run_path.setText(str(path))
+            self.run_path.setText('' if grouped else str(path))
             self.statusBar().showMessage(f'已打开：{path}')
         except Exception as e:
             QMessageBox.critical(self, '读取失败', str(e))
 
     def build_script(self):
         from hbrf import model as m
+        if self.encounter:
+            expected = 1
+            for i, row in enumerate(self.rows):
+                if isinstance(row, EventRow) and row.kind == 'phase':
+                    if i and not isinstance(self.rows[i-1], TurnRow):
+                        raise ValueError(f'第 {i+1} 行阶段前必须紧邻战斗回合')
+                    if row.action.currentData() != expected:
+                        raise ValueError(f'第 {i+1} 行应为 P{expected}，阶段必须从 P1 连续编号且不能重复' if expected <= 5 else '遭遇战最多支持五个阶段')
+                    expected += 1
+                elif not i:
+                    raise ValueError('遭遇战第一行必须是阶段 P1')
+            if not self.rows or not isinstance(self.rows[-1], TurnRow):
+                raise ValueError('遭遇战每个阶段必须至少包含一个战斗回合，并以战斗回合结束')
         # 先判断用到几个队伍
         used_teams = set()
         for row in self.rows:
@@ -1800,10 +2074,14 @@ class MainWindow(QMainWindow):
                 names.append(m.SIMEI_PURSUIT_SKILL)
             roles[index].skills=names
         # 开始遍历所有rows来构建BattleScript
+        starts = []
         current = dict(defaults)
         actions=[]
         current_output_team = 1  # 存储当前使用队伍
         for row in self.rows:
+            if isinstance(row, EventRow) and row.kind == 'phase':
+                starts.append(len(actions))
+                continue
             # EventRow存储为action
             if isinstance(row, EventRow) and row.kind == 'yishi':
                 action=row.action.currentData()
@@ -1820,7 +2098,7 @@ class MainWindow(QMainWindow):
                 button = state['action']
                 available = self.available_special_buttons(row.team)
                 if button not in available:
-                    raise ValueError('特殊回合行动与当前队伍不匹配，请重新选择角色或删除该行动')
+                    raise ValueError('特殊角色行动与当前队伍不匹配，请重新选择角色或删除该行动')
                 role = available[button]
                 if role is None:
                     actions.append(m.SpecialGlobalButton(button, state['after_pre_od']))
@@ -1868,7 +2146,10 @@ class MainWindow(QMainWindow):
         # 调用m.BattleScript将action储存为BattleScript
         script=m.BattleScript(roles,actions)
         m.validate_hbrf(script)
-        return script,styles
+        if self.encounter:
+            starts.append(len(actions))
+            return [m.BattleScript(roles, actions[a:b]) for a, b in zip(starts, starts[1:])], styles
+        return script, styles
 
     # 保存文件
     def save(self, save_as=False):
@@ -1878,7 +2159,12 @@ class MainWindow(QMainWindow):
         if result is None: return False
         script, styles = result
         path = self.current_path
-        if save_as or not path:
+        if self.encounter and (save_as or not path):
+            folder = QFileDialog.getExistingDirectory(
+                self, '选择遭遇战保存文件夹（可新建文件夹）', str(path.parent if path else SCRIPTS))
+            if not folder: return False
+            path = Path(folder)
+        elif save_as or not path:
             filename,_ = QFileDialog.getSaveFileName(
                 self, '保存 HBRF', str(SCRIPTS / (path.name if path else 'new.hbrf')), 'HBRF (*.hbrf)')
             if not filename: return False
@@ -1887,7 +2173,13 @@ class MainWindow(QMainWindow):
             from hbrf import model as m
             metadata = [dict(team=style.team, english=style.english, id=style.sid) if style else None
                         for style in styles]
-            m.save_hbrf(script, path, metadata)
+            from hbrf import encounter
+            if self.encounter:
+                encounter.save(path, script, metadata)
+            else:
+                if encounter.marked(path.parent):
+                    raise ValueError('无法向遭遇战文件夹单独保存 HBRF 文件')
+                m.save_hbrf(script, path, metadata)
             # Keep the GUI view's slots and actions untouched on save.
             self.current_path=path
             self.statusBar().showMessage(f'已保存：{path}')
@@ -1905,19 +2197,21 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, '读取脚本失败', str(e))
 
     # 输出角色和技能顺序要求
-    def show_run_roles(self, path):
+    def show_run_roles(self, path, output=None, script=None):
         from hbrf import model as m
-        script = m.load_hbrf(path)
-        self.log.append(f'\n脚本：{Path(path).name}')
+        if script is None:
+            script = m.load_hbrf(path)
+        log = output if output is not None else self.log
+        log.append(f'\n脚本：{Path(path).name}')
         for role in script.roles:
             if role.name.startswith(('空位', '__EMPTY_SLOT_')):
-                self.log.append(f'位置{role.slot}：空位')
+                log.append(f'位置{role.slot}：空位')
                 continue
             skills = ['/'.join(self.catalog.skill_zh(s) for s in skill.split('/'))
                     for skill in role.skills]
-            self.log.append(f'位置{role.slot}：{role.name}：{"、".join(skills) if skills else "无"}')
-        self.log.append('[注意] 请严格按上方顺序装备主动技能，切换技能以斜杠左侧为开局形态。')
-        self.log.append('[注意] 游戏内装备的技能数量应与上方列表一致，以匹配点击位置。')
+            log.append(f'位置{role.slot}：{role.name}：{"、".join(skills) if skills else "无"}')
+        log.append('[注意] 请严格按上方顺序装备主动技能，切换技能以斜杠左侧为开局形态。')
+        log.append('[注意] 游戏内装备的技能数量应与上方列表一致，以匹配点击位置。\n')
 
     # 选择战斗脚本，选好后触发输出角色和技能顺序要求
     def select_run_file(self):
@@ -1980,6 +2274,10 @@ class MainWindow(QMainWindow):
             return
 
         path=self.run_path.text().strip()
+        from hbrf import encounter
+        if (not path and self.encounter) or (path and encounter.marked(Path(path).parent)):
+            QMessageBox.warning(self, '遭遇战', '普通战斗无法单独运行遭遇战阶段。')
+            return
         # 没有输入hbrf文件path则用编辑器刚刚保存的current_path
         if not path:
             if not self.save(): return
@@ -2005,6 +2303,48 @@ class MainWindow(QMainWindow):
         self.card_stop_button.setEnabled(False)
         self.stop_button.setText('终止当前战斗')
         self.stop_button.setEnabled(True)
+        self.worker.start()
+
+    def start_encounter(self):
+        if self.worker and self.worker.isRunning():
+            QMessageBox.warning(self, '运行中', '已有任务正在运行')
+            return
+        raw = self.encounter_path.text().strip()
+        if not raw:
+            QMessageBox.warning(self, '未指定脚本', '请先选择遭遇战脚本文件夹。')
+            return
+        folder = Path(raw).resolve()
+        if self.encounter and self.current_path and folder == self.current_path.resolve():
+            answer = QMessageBox.question(self, '文件确认', '将运行磁盘上的遭遇战脚本。是否先保存编辑器内容？',
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No |
+                                          QMessageBox.StandardButton.Cancel)
+            if answer == QMessageBox.StandardButton.Cancel:
+                return
+            if answer == QMessageBox.StandardButton.Yes and not self.save():
+                return
+        from hbrf.encounter import load_phases
+        try:
+            phases = load_phases(folder)
+            if any(r.name.startswith(('__EMPTY_SLOT_', '空位')) for r in phases[0].roles):
+                raise ValueError('运行前必须补全 6 名角色。')
+        except Exception as error:
+            QMessageBox.warning(self, '读取遭遇战脚本失败', str(error))
+            return
+        if not self.is_admin():
+            QMessageBox.warning(self, '操作游戏需要管理员权限', '请先以管理员身份重启 GUI。')
+            return
+        count = len(phases)
+        self.encounter_log.append(f'开始遭遇战：{folder.name}，共 {count} 个阶段。')
+        for i, card in enumerate(self.encounter_cards[count:], count + 1):
+            if card:
+                self.encounter_log.append(f'脚本没有 P{i}，本次忽略 P{i} 卡牌设置：{card_names(card)}')
+        self.worker = Worker(folder, False, 1, None, self.encounter_auto.currentData(),
+                             self.encounter_title.text().strip(), mode='encounter',
+                             cards=self.encounter_cards[:count], no_card_policy=self.no_card_policy.currentData())
+        self.worker.log_text.connect(self.encounter_log.append)
+        self.worker.finished_text.connect(self.encounter_log.append)
+        self.worker.finished.connect(self.run_finished)
+        self.encounter_stop_button.setEnabled(True)
         self.worker.start()
 
     def start_card_game(self):
@@ -2036,18 +2376,21 @@ class MainWindow(QMainWindow):
         if not self.worker or not self.worker.isRunning(): return
         force = self.worker.stopping
         # 根据当前运行模式选择正确的终止按钮和日志区
-        button = self.card_stop_button if self.worker.mode == 'card' else self.stop_button
-        log = self.card_log if self.worker.mode == 'card' else self.log
+        button, log = {
+            'encounter': (self.encounter_stop_button, self.encounter_log),
+            'card': (self.card_stop_button, self.card_log),
+            'battle': (self.stop_button, self.log),
+        }[self.worker.mode]
         button.setText('强制结束' if not force else ('终止重复打牌' if self.worker.mode == 'card' else '终止当前战斗'))
         log.append('正在强制结束子进程' if force else '已发送中断请求')
         self.worker.stop()
 
-    # 两种子进程结束时都恢复按钮文字并禁用终止操作
+    # 子进程结束时恢复按钮文字并禁用终止操作
     def run_finished(self):
-        for button in (self.stop_button, self.card_stop_button):
-            if button == self.stop_button:
+        for button in (self.stop_button, self.card_stop_button, self.encounter_stop_button):
+            if button != self.card_stop_button:
                 button.setText('终止当前战斗')
-            elif button == self.card_stop_button:
+            else:
                 button.setText('终止重复打牌')
             button.setEnabled(False)
 
@@ -2065,6 +2408,8 @@ if __name__=='__main__':
                 from run_battle import main
             elif mode == 'card':
                 from run_card_game import main
+            elif mode == 'encounter':
+                from run_encounter import main
             else:
                 raise ValueError(f'未知的工作模式：{mode}')
             main()

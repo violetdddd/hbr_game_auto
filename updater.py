@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 
-APP_VERSION = '1.3.1'
+APP_VERSION = '1.3.9'
 REPOSITORY = 'violetdddd/hbr_game_auto'
 VERSION_PATTERN = re.compile(r'v?(\d+)\.(\d+)\.(\d+)')
 
@@ -38,7 +38,7 @@ def _open_github(url):
         raise ValueError(f'无法连接 GitHub，请检查网络或代理设置。\n{error}') from error
 
 
-def check_and_download_update(download_dir: Path, report=lambda _: None) -> Path | None:
+def check_and_download_update(download_dir: Path, report=lambda _: None, on_release=None) -> Path | None:
     request = Request(
         f'https://api.github.com/repos/{REPOSITORY}/releases/latest',
         headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'HBRTool'},
@@ -57,6 +57,8 @@ def check_and_download_update(download_dir: Path, report=lambda _: None) -> Path
     if _version_tuple(version) <= _version_tuple(APP_VERSION):
         return None
 
+    if on_release is not None:
+        on_release(version.removeprefix('v'), (release.get('body') or '').strip())
     report(f'检查并下载中\n发现新版本 v{version.removeprefix("v")}，更新可能需要几分钟。')
     filename = f'HBRTool-v{version.removeprefix("v")}-win64.zip'
     asset = next((item for item in release['assets'] if item['name'] == filename), None)
@@ -92,14 +94,14 @@ def check_and_download_update(download_dir: Path, report=lambda _: None) -> Path
     return destination
 
 
-def prepare_update(report) -> Path | None:
+def prepare_update(report, on_release=None) -> Path | None:
     """Download and extract the application files beside the current executable."""
     if sys.platform != 'win32' or not getattr(sys, 'frozen', False):
         raise ValueError('请在 Windows 打包版 HBRTool.exe 中运行自动更新。')
     staging = Path(mkdtemp(prefix='.hbr-update-', dir=Path(sys.executable).parent))
     ready = False
     try:
-        package = check_and_download_update(staging, report)
+        package = check_and_download_update(staging, report, on_release)
         if package is None:
             return None
         report('正在解压更新包')

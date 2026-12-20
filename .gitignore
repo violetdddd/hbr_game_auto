@@ -11,5 +11,9 @@ test.py
 build/*
 dist/*
 scripts/*
+!scripts/Encounter5/
+scripts/Encounter5/*
+!scripts/Encounter5/.encounter
+!scripts/Encounter5/P[1-5].hbrf
 assets/simulation/tmp.log
 /config/configs.json

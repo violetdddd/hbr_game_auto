@@ -37,11 +37,14 @@ _OD = (1770, 150)
 _switch_skills = [(1850, 400), (1820, 590), (1790, 775)]
 _switch_12_skills = [(1850, 490), (1820, 668)]
 
-_no_where = (1850, 1200)
+_no_where = (1850, 1195)
 
 _start_cardgame_position = (1250,1000)
 
 _positions = {
+    "left_card": (320, 600),
+    "middle_card": (960, 600),
+    "right_card": (1600, 600),
     "member": _member,
     "monster": _monster,
     "radius": _radius,

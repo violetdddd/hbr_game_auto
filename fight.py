@@ -367,7 +367,7 @@ def operate_one_turn(game, old_member_position, need_default_slot_action, role_s
 
     return member_position_output, next_need_default_slot_action
 
-def fight(game, script: mod.BattleScript, auto_mode="none"):
+def fight(game, script: mod.BattleScript, auto_mode="none", last_positions=None):
     if auto_mode not in ("off", "full", "normal", "none"):
         raise ValueError(f"未知自动战斗设定: {auto_mode}")
 
@@ -379,6 +379,11 @@ def fight(game, script: mod.BattleScript, auto_mode="none"):
         team: [1, 2, 3, 4, 5, 6]
         for team in range(1, len(script.roles) // 6 + 1)
     }
+    if last_positions is not None:
+        positions = list(last_positions)
+        if sorted(positions) != list(range(1, 7)):
+            raise ValueError('站位必须为 1 至 6 的排列')
+        team_positions[1] = positions
     # 每支队伍独立维护技能数量，key也是局部编号1-6
     team_skill_nums = {
         team: {
@@ -517,6 +522,7 @@ def fight(game, script: mod.BattleScript, auto_mode="none"):
     # 空脚本也可以只用于开启或关闭游戏内的自动战斗
     if auto_pending:
         set_auto_fight(game, auto_mode)
+    return team_positions[current_team].copy()
 
 def restart_battle(game, attempt, e):
     log.info(
