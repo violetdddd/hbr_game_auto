@@ -11,9 +11,10 @@ import subprocess
 import sys
 from http.client import HTTPException
 from pathlib import Path
-from tempfile import NamedTemporaryFile, mkdtemp
+from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 from zipfile import ZipFile
 
 
@@ -98,7 +99,10 @@ def prepare_update(report, on_release=None) -> Path | None:
     """Download and extract the application files beside the current executable."""
     if sys.platform != 'win32' or not getattr(sys, 'frozen', False):
         raise ValueError('请在 Windows 打包版 HBRTool.exe 中运行自动更新。')
-    staging = Path(mkdtemp(prefix='.hbr-update-', dir=Path(sys.executable).parent))
+    # Windows 同卷移动会保留 ACL。让解压文件继承安装目录权限，
+    # 避免管理员更新时将 mkdtemp 的受限权限带到 EXE 和 _internal。
+    staging = Path(sys.executable).parent / f'.hbr-update-{uuid4().hex}'
+    staging.mkdir()
     ready = False
     try:
         package = check_and_download_update(staging, report, on_release)
