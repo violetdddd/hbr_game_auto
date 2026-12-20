@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import sys
 
-from PySide6.QtGui import QTextDocument
+from PySide6.QtGui import QGuiApplication, QTextDocument
 
 from updater import APP_VERSION, manual_filename
 
@@ -34,6 +34,7 @@ pre { overflow: auto; padding: 1em; background: #f3f6fa }
 
 
 def build_manual(output_dir):
+    app = QGuiApplication.instance() or QGuiApplication([])
     source = Path(__file__).with_name('README.md').read_text(encoding='utf-8-sig')
     doc = QTextDocument()
     doc.setMarkdown(source)
