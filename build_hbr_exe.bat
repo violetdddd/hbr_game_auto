@@ -15,6 +15,8 @@ for %%F in (.encounter P1.hbrf P2.hbrf P3.hbrf P4.hbrf P5.hbrf) do (
     if not exist "scripts\Encounter5\%%F" (echo ERROR: missing scripts\Encounter5\%%F & exit /b 1)
 )
 if not exist "hbr_gui.py" (echo ERROR: missing hbr_gui.py & exit /b 1)
+if not exist "README.md" (echo ERROR: missing README.md & exit /b 1)
+if not exist "build_manual.py" (echo ERROR: missing build_manual.py & exit /b 1)
 if not exist "run_battle.py" (echo ERROR: missing run_battle.py & exit /b 1)
 if not exist "run_card_game.py" (echo ERROR: missing run_card_game.py & exit /b 1)
 if not exist "run_encounter.py" (echo ERROR: missing run_encounter.py & exit /b 1)
@@ -107,6 +109,7 @@ for %%F in (
     )
 )
 echo.
+python -X utf8 build_manual.py "dist\HBRTool" || goto :fail
 python -c "from pathlib import Path; from config import settings; settings.write_config(settings.DEFAULT_CONFIG, Path('dist/HBRTool/_internal/config/configs.json'))"
 if errorlevel 1 goto :fail
 echo Packaging completed!

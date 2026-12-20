@@ -23,6 +23,10 @@ REPOSITORY = 'violetdddd/hbr_game_auto'
 VERSION_PATTERN = re.compile(r'v?(\d+)\.(\d+)\.(\d+)')
 
 
+def manual_filename(version):
+    return f'HBRTool-v{version.removeprefix("v")}-说明.html'
+
+
 def _version_tuple(version):
     match = VERSION_PATTERN.fullmatch(version)
     if match is None:
@@ -109,8 +113,11 @@ def prepare_update(report, on_release=None) -> Path | None:
         if package is None:
             return None
         report('正在解压更新包')
+        version = package.name.removeprefix('HBRTool-v').removesuffix('-win64.zip')
+        _version_tuple(version)
         with ZipFile(package) as archive:
-            _extract_application(archive, staging / 'new', Path(sys.executable).name)
+            _extract_application(archive, staging / 'new', Path(sys.executable).name,
+                                 manual_filename(version))
         package.unlink()
         ready = True
         return staging
@@ -119,7 +126,7 @@ def prepare_update(report, on_release=None) -> Path | None:
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _extract_application(archive, destination, exe_name):
+def _extract_application(archive, destination, exe_name, manual_name=None):
     exe_paths = [
         entry.filename.split('/') for entry in archive.infolist()
         if not entry.is_dir() and entry.filename.split('/')[-1] == exe_name
@@ -133,7 +140,7 @@ def _extract_application(archive, destination, exe_name):
         if parts[:len(prefix)] != prefix:
             continue
         relative = parts[len(prefix):]
-        if not relative or (relative != [exe_name] and relative[0] != '_internal'):
+        if not relative or (relative not in ([exe_name], [manual_name]) and relative[0] != '_internal'):
             continue
         if any(not part or part.endswith(('.', ' ')) or part in ('.', '..')
                or re.search(r'[\\:<>"|?*\x00-\x1f]', part) for part in relative):
@@ -273,13 +280,21 @@ try {
     }
     Show-Status '正在备份当前程序文件…'
     [IO.Directory]::CreateDirectory($backup) | Out-Null
-    foreach ($name in @($data.exe, '_internal')) {
+    $files = @($data.exe, '_internal')
+    $manual = Get-ChildItem -LiteralPath $new -File | Where-Object { $_.Name -cmatch '^HBRTool-v[0-9]+\.[0-9]+\.[0-9]+-说明\.html$' }
+    if ($manual) { $files += $manual.Name }
+    foreach ($name in $files) {
         $current = Join-Path $data.root $name
+        if ($name -eq $manual.Name) {
+            if (!(Test-Path -LiteralPath $current)) { continue }
+            if (!(Test-Path -LiteralPath $current -PathType Leaf)) { throw '说明文件路径已被目录占用。' }
+        }
         Move-Item -LiteralPath $current -Destination $backup
         $saved += $name
     }
     Show-Status '正在安装新版程序文件…'
-    foreach ($name in @('_internal', $data.exe)) {
+    [array]::Reverse($files)
+    foreach ($name in $files) {
         Move-Item -LiteralPath (Join-Path $new $name) -Destination $data.root
         $installed += $name
     }
