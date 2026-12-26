@@ -4,6 +4,10 @@ Requires: pip install PySide6. Game automation dependencies are only imported wh
 """
 from __future__ import annotations
 import json
+from functools import lru_cache
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QMenu, QProgressBar
+from ui_theme import MAIN_STYLE, OD_COLORS, SUCCESS, WARNING, DANGER
 import re
 import subprocess
 import signal
@@ -195,6 +199,7 @@ class Catalog:
         return next((s for s in self.styles if s.team == team and
                      s.english == english and s.sid == str(sid)), None)
 
+@lru_cache(maxsize=768)
 def round_pixmap(path, size=76):
     ratio = 2
     pixel_size = size * ratio
@@ -735,12 +740,7 @@ class TurnRow(QGroupBox):
 
     # 改变背景颜色的函数，被bonus更改（和od更改）触发
     def update_background(self):
-        colors = {
-            1: '#F8DFEA',  # OD1 粉
-            2: '#DDF5F1',  # OD2 青
-            3: '#FAEFC6',  # OD3 黄
-        }
-
+        colors = OD_COLORS
         bonus = self.bonus.currentText()
         match = re.search(r'^OD([123])', bonus)
         color = colors[int(match.group(1))] if match else 'white'
@@ -884,6 +884,7 @@ class Worker(QThread):
                  no_card_policy='restart'):
         super().__init__()
         self.mode = mode
+        self.total = count if repeated or mode == "card" else 1
         if mode == 'encounter':
             self.args = [str(path), auto_mode, title, json.dumps(cards, ensure_ascii=False), no_card_policy]
         elif mode == 'card':
@@ -971,8 +972,23 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(edit)
         # 新建、打开、保存工具栏
         toolbar = QHBoxLayout()
-        for title, callback in [('新建',self.new),('打开 HBRF',self.open_file),('打开 SAV',self.open_sav),('打开 jpg',self.open_jpg),('打开遭遇战脚本',self.open_encounter),('保存',self.save),('另存为',lambda: self.save(True))]:
-            b = QPushButton(title); b.clicked.connect(callback); toolbar.addWidget(b)
+        self.preferences = QSettings('HBRTool', 'Editor')
+        new_button = QPushButton('新建')
+        new_button.clicked.connect(self.new)
+        toolbar.addWidget(new_button)
+        open_button = QPushButton('打开')
+        menu = QMenu(open_button)
+        menu.addAction('打开 HBRF', self.open_file)
+        menu.addAction('遭遇战文件夹', self.open_encounter)
+        menu.addAction('导入 JPG', self.open_jpg)
+        self.recent_menu = menu.addMenu('最近打开的文件')
+        self.recent_menu.aboutToShow.connect(self.populate_recent)
+        open_button.setMenu(menu)
+        toolbar.addWidget(open_button)
+        for title, callback in [('保存', self.save), ('另存为', lambda: self.save(True))]:
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            toolbar.addWidget(button)
         toolbar.addStretch(); root.addLayout(toolbar)
         # 双队伍槽位 Tab。界面始终只显示当前队伍的6个槽位。
         self.team_tabs = QTabBar()
@@ -1029,22 +1045,13 @@ class MainWindow(QMainWindow):
             button_pair.addWidget(batch, 3)
             add_actions.addLayout(button_pair, 1)
         root.addLayout(add_actions)
-        root.addWidget(QLabel('源代码与github仓库：https://github.com/violetdddd/hbr_game_auto'))
         # 普通战斗 tab，先设置窗口权限与脚本，再选择单次或重复战斗
         runner = QWidget(); tabs.addTab(runner, '普通战斗')
         form = QFormLayout(runner)
         config = settings.read_config()
+        self.check_results = {}
         self.window_title = QLineEdit(config['window_title'])
-        form.addRow('游戏窗口标题', self.window_title)
-        self.admin_status = QLabel('管理员：' + ('是' if self.is_admin() else '否'))
-        form.addRow('当前权限', self.admin_status)
-        admin = QPushButton('以管理员身份重启 GUI（Windows）')
-        admin.clicked.connect(self.restart_admin)
-        form.addRow(admin)
-        # 在正式运行前检测窗口，同时确定游戏分辨率
-        test = QPushButton('寻找并激活窗口（程序自动操作时请保持游戏窗口处于激活的焦点状态，窗口未激活时会暂停操作）')
-        test.clicked.connect(lambda: self.test_window())
-        form.addRow(test)
+        form.addRow(self.check_panel(self.window_title, lambda: self.log))
         self.run_path = QLineEdit()
         self.run_path.setPlaceholderText('未指定则使用当前编辑器脚本')
         self.run_path.editingFinished.connect(self.preview_run_file)
@@ -1068,16 +1075,8 @@ class MainWindow(QMainWindow):
         # 等宽等高的两栏；高度只取右侧表单的建议高度，不占满页面
         battle_modes = QHBoxLayout()
         single_box = QGroupBox('执行单次战斗')
+        single_box.setProperty('runnerBox', True)
         single_layout = QVBoxLayout(single_box)
-        # 提示用户分辨率支持
-        resolution_note = QLabel(
-            '目前支持的分辨率为：\n'
-            '(1680, 1050)、(1920, 1200)、(2560, 1600)、\n'
-            '(2048, 1152)、(2160, 1215)、(2560, 1440)。\n'
-            '如果关闭自动战斗等功能失效，可以换个分辨率再尝试'
-        )
-        resolution_note.setWordWrap(True)
-        resolution_note.setAlignment(Qt.AlignmentFlag.AlignLeft)
         # 单次战斗按钮
         play = QPushButton('执行单次战斗')
         play.clicked.connect(lambda: self.start_run(False))
@@ -1085,15 +1084,16 @@ class MainWindow(QMainWindow):
         single_note = QLabel('注意：请进入战斗后执行单次战斗')
         single_note.setWordWrap(True)
         # 按顺序加入layout
-        single_layout.addWidget(resolution_note)
+        single_layout.addWidget(QLabel('请先按脚本顺序装备主动技能。'))
         single_layout.addStretch(1)
         single_layout.addWidget(play)
         single_layout.addWidget(single_note)
 
         repeat_box = QGroupBox('光球重复刷取')
+        repeat_box.setProperty('runnerBox', True)
         repeat_layout = QVBoxLayout(repeat_box)
         # 选择战斗次数和道具表单
-        repeat_form = QFormLayout()
+        repeat_form = QHBoxLayout()
         self.run_count = QSpinBox()
         self.run_count.setRange(1, 9999); self.run_count.setValue(1)
         # 下拉栏显示中文，itemData 仍传给 repetition.py 的英文参数
@@ -1101,13 +1101,16 @@ class MainWindow(QMainWindow):
         self.ticket.addItem('体力石', 'stone')
         self.ticket.addItem('门票', 'ticket')
         self.ticket.addItem('备用体力石', 'spare')
-        repeat_form.addRow('重复次数', self.run_count)
-        repeat_form.addRow('体力类型', self.ticket)
+        repeat_form.addWidget(QLabel('重复次数'))
+        repeat_form.addWidget(self.run_count, 1)
+        repeat_form.addSpacing(8)
+        repeat_form.addWidget(QLabel('体力类型'))
+        repeat_form.addWidget(self.ticket, 1)
         # 执行重复战斗按钮
         repeat = QPushButton('执行重复战斗')
         repeat.clicked.connect(lambda: self.start_run(True))
         # 尾部的note
-        repeat_note = QLabel('注意：进入选择要使用的道具界面后执行重复战斗')
+        repeat_note = QLabel('注意：进入「选择要使用的道具」界面后执行重复战斗')
         repeat_note.setWordWrap(True)
         # 按顺序加入layout
         repeat_layout.addLayout(repeat_form)
@@ -1134,15 +1137,7 @@ class MainWindow(QMainWindow):
         card_form = QFormLayout(card_runner)
         # 技术模拟战单独保留窗口标题和日志，但与普通战斗共用一个 Worker
         self.card_window_title = QLineEdit(config['window_title'])
-        card_form.addRow('游戏窗口标题', self.card_window_title)
-        self.card_admin_status = QLabel('管理员：' + ('是' if self.is_admin() else '否'))
-        card_form.addRow('当前权限', self.card_admin_status)
-        card_admin = QPushButton('以管理员身份重启 GUI（Windows）')
-        card_admin.clicked.connect(self.restart_admin)
-        card_form.addRow(card_admin)
-        card_test = QPushButton('寻找并激活窗口（程序自动操作时请保持游戏窗口处于激活的焦点状态，窗口未激活时会暂停操作）')
-        card_test.clicked.connect(lambda: self.test_window(self.card_window_title, self.card_log))
-        card_form.addRow(card_test)
+        card_form.addRow(self.check_panel(self.card_window_title, lambda: self.card_log))
         # 重复次数传给 repetition.card_game，不需要加载 HBRF
         self.card_count = QSpinBox()
         self.card_count.setRange(1, 9999); self.card_count.setValue(1)
@@ -1160,50 +1155,25 @@ class MainWindow(QMainWindow):
         card_form.addRow(self.card_stop_button)
         self.card_log = QTextEdit(); self.card_log.setReadOnly(True)
         card_form.addRow('当前运行状态', self.card_log)
-        tabs.addTab(self.make_encounter_tab(config), '遭遇战')
+        tabs.insertTab(2, self.make_encounter_tab(config), '遭遇战')
         # 战斗模拟：独立界面，Simulation 结算器后续接入
         from simulation_gui import SimulationTab
         self.simulation_tab = SimulationTab(self.catalog, StyleDialog, round_pixmap)
-        tabs.addTab(self.simulation_tab, '战斗模拟')
+        tabs.insertTab(1, self.simulation_tab, '战斗模拟')
         tabs.addTab(self.make_settings_tab(config), '设置')
         # 样式表设置在主窗口上，会影响它的子控件
-        self.setStyleSheet('''QMainWindow{background: #f7f8fa;} QWidget{color: #242933;font-size: 10pt;}
-            QGroupBox{border:1px solid #dce2eb;border-radius:12px;margin-top:12px;padding:14px;background:white}
-            QGroupBox::title{subcontrol-origin:margin;left:14px;padding:0 5px}
-            QPushButton{background:white;border:1px solid #d6deea;border-radius:9px;padding:7px}
-            QPushButton:hover{background:#eaf0fc}
-            QPushButton#normalAddButton {
-                border-top-left-radius: 9px;
-                border-bottom-left-radius: 9px;
-                border-top-right-radius: 0px;
-                border-bottom-right-radius: 0px;
-            }
-            QPushButton#batchAddButton {
-                border-top-left-radius: 0px;
-                border-bottom-left-radius: 0px;
-                border-top-right-radius: 9px;
-                border-bottom-right-radius: 9px;
-                border-left: 0px;
-            }
-            QLineEdit,QComboBox,QSpinBox,QTextEdit{
-            background:white;border:1px solid #d6deea;border-radius:7px;padding:6px}
-            QTabWidget::pane{border:0} QTabBar::tab {
-                background: #f1f4f9;
-                border: 1px solid #dce2eb;
-                border-bottom: 0;
-                border-top-left-radius: 7px;
-                border-top-right-radius: 7px;
-                padding: 10px 18px;
-                margin-right: 3px;
-            }
-            QTabBar::tab:selected {
-                background: #dbeafe;
-                color: #1d4ed8;
-                font-weight: 600;
-            }
-            QTabBar::tab:hover:!selected {
-                background: #eaf0fc;
-            }''')
+        self.setStyleSheet(MAIN_STYLE)
+        self.task_status = QLabel('空闲')
+        self.task_status.setStyleSheet('color:#64748b')
+        self.global_stop = QPushButton('终止')
+        self.global_stop.clicked.connect(self.stop_run)
+        self.global_stop.hide()
+        self.statusBar().addPermanentWidget(self.task_status)
+        self.statusBar().addPermanentWidget(self.global_stop)
+        for button in (select, play, repeat, card_start, self.encounter_start):
+            button.setProperty('primary', True)
+        for button in (self.global_stop, self.stop_button, self.card_stop_button, self.encounter_stop_button):
+            button.setProperty('danger', True)
         # 左侧没有重复次数和体力类型，按右侧实际内容高度补齐
         single_box.setMinimumHeight(repeat_box.sizeHint().height())
 
@@ -1211,27 +1181,18 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         form = QFormLayout(tab)
         self.encounter_title = QLineEdit(config['window_title'])
-        form.addRow('游戏窗口标题', self.encounter_title)
-        form.addRow('当前权限', QLabel('管理员：' + ('是' if self.is_admin() else '否')))
-        admin = QPushButton('以管理员身份重启 GUI（Windows）')
-        admin.clicked.connect(self.restart_admin)
-        form.addRow(admin)
-        test = QPushButton('寻找并激活窗口（程序自动操作时请保持游戏窗口处于激活的焦点状态，窗口未激活时会暂停操作）')
-        test.clicked.connect(lambda: self.test_window(self.encounter_title, self.encounter_log))
-        form.addRow(test)
+        form.addRow(self.check_panel(self.encounter_title, lambda: self.encounter_log))
         self.encounter_path = QLineEdit()
         self.encounter_path.setPlaceholderText('请指定包含遭遇战脚本的文件夹')
         choose = QPushButton('选择文件夹')
+        choose.setProperty('primary', True)
         choose.clicked.connect(self.select_encounter_folder)
         path_row = QHBoxLayout()
         path_row.addWidget(self.encounter_path)
         path_row.addWidget(choose)
         form.addRow('遭遇战脚本', path_row)
-        self.encounter_auto = QComboBox()
-        for i in range(self.auto_mode.count()):
-            self.encounter_auto.addItem(self.auto_mode.itemText(i), self.auto_mode.itemData(i))
-        form.addRow('自动战斗设置', self.encounter_auto)
         group = QGroupBox('卡牌选择设置')
+        group.setProperty('runnerBox', True)
         grid = QGridLayout(group)
         grid.setColumnStretch(1, 1)
         self.encounter_cards = [[] for _ in range(4)]
@@ -1243,7 +1204,6 @@ class MainWindow(QMainWindow):
             self.encounter_labels.append(label)
             grid.addWidget(label, i, 1)
             add = QPushButton('＋')
-            add.setFixedWidth(44)
             add.clicked.connect(lambda _, index=i: self.choose_encounter_card(index))
             grid.addWidget(add, i, 2)
         form.addRow(group)
@@ -1254,6 +1214,7 @@ class MainWindow(QMainWindow):
         self.no_card_policy.setToolTip('P1～P4 共用 5 次刷新机会。')
         form.addRow('无目标卡牌时', self.no_card_policy)
         start = QPushButton('执行自动战斗')
+        self.encounter_start = start
         start.clicked.connect(self.start_encounter)
         form.addRow(start)
         self.encounter_stop_button = QPushButton('终止当前战斗')
@@ -1297,8 +1258,6 @@ class MainWindow(QMainWindow):
         restart.setChecked(config['auto_restart_admin'])
         interval = QDoubleSpinBox()
         interval.setMinimumHeight(32)
-        interval.setStyleSheet('QDoubleSpinBox{background:white;border:1px solid #d6deea;'
-                               'border-radius:7px;padding:4px 6px;}')
         interval.setDecimals(2)
         interval.setRange(settings.MIN_CLICK_INTERVAL, settings.MAX_CLICK_INTERVAL)
         interval.setSingleStep(0.1)
@@ -1311,6 +1270,9 @@ class MainWindow(QMainWindow):
         update_button.setFixedSize(112, 32)
         form.addRow(f'当前版本 v{APP_VERSION}', update_button)
 
+        repo = QLabel('<a href="https://github.com/violetdddd/hbr_game_auto">HBRTool · GitHub 仓库</a>')
+        repo.setOpenExternalLinks(True)
+        form.addRow('关于', repo)
         update_result = SimpleQueue()
         update_timer = QTimer(page)
         update_box = QMessageBox(self)
@@ -1323,6 +1285,11 @@ class MainWindow(QMainWindow):
         update_cancel.setText('关闭')
         update_box.setEscapeButton(update_cancel)
         update_box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        progress = QProgressBar(page)
+        progress.setTextVisible(False)
+        progress.setFixedHeight(8)
+        progress.hide()
+        form.insertRow(form.rowCount() - 1, progress)
         release_summary = ''
 
         def display_release(version, notes):
@@ -1354,6 +1321,18 @@ class MainWindow(QMainWindow):
                 if event == 'release':
                     display_release(*value)
                     continue
+                if event == 'download':
+                    done, total = value
+                    progress.show()
+                    progress.setRange(0, 100 if total else 0)
+                    info = f'{done / 1048576:.1f} MiB'
+                    if total:
+                        percent = min(100, done * 100 // total)
+                        progress.setValue(percent)
+                        info += f' / {total / 1048576:.1f} MiB（{percent}%）'
+                    update_box.setText('正在下载更新包  ' + info)
+                    continue
+                progress.hide()
                 if event == 'progress':
                     update_box.setText(value)
                     continue
@@ -1414,6 +1393,7 @@ class MainWindow(QMainWindow):
                 try:
                     staging = prepare_update(
                         lambda value: update_result.put(('progress', value)),
+                        on_download=lambda done, total: update_result.put(('download', (done, total))),
                         on_release=lambda version, notes: update_result.put(('release', (version, notes))),
                     )
                     update_result.put(('done', staging))
@@ -1834,6 +1814,17 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, 'jpg 转换失败', str(e))
 
     # 打开 HBRF；指定 path 时复用原来的解析流程，不再弹出文件选择框
+    def populate_recent(self):
+        self.recent_menu.clear()
+        for filename in self.preferences.value('recent', [], type=list):
+            path = Path(filename)
+            if not filename or not path.exists():
+                continue
+            action = self.recent_menu.addAction(filename.replace('&', '&&'))
+            action.triggered.connect(lambda checked=False, p=path: self._read_editor(p, True) if p.is_dir() else self.open_file(p))
+        if self.recent_menu.isEmpty():
+            self.recent_menu.addAction('暂无记录').setEnabled(False)
+
     def open_encounter(self):
         folder = QFileDialog.getExistingDirectory(self, '打开遭遇战脚本', str(SCRIPTS))
         if folder:
@@ -1969,6 +1960,8 @@ class MainWindow(QMainWindow):
             self.team_tabs.setCurrentIndex(0)
             self.refresh_slots(); self.refresh_row_team_states(); self.refresh_special_rows()
             self.run_path.setText('' if grouped else str(path))
+            recent = self.preferences.value('recent', [], type=list)
+            self.preferences.setValue('recent', [str(path)] + [p for p in recent if Path(p) != path][:9])
             self.statusBar().showMessage(f'已打开：{path}')
         except Exception as e:
             QMessageBox.critical(self, '读取失败', str(e))
@@ -2250,6 +2243,37 @@ class MainWindow(QMainWindow):
         else: QMessageBox.warning(self,'提权失败',f'ShellExecuteW 返回 {result}')
 
     # 尝试寻找游戏界面
+    def check_panel(self, title, get_log):
+        panel = QGroupBox('运行前检查')
+        panel.setProperty('runnerBox', True)
+        grid = QGridLayout(panel)
+        admin = self.is_admin()
+        permission = QLabel('管理员权限已获取' if admin else '未获取管理员权限')
+        permission.setStyleSheet(f'color:{SUCCESS if admin else WARNING}')
+        grid.addWidget(permission, 0, 0)
+        if not admin:
+            restart = QPushButton('以管理员身份重启')
+            restart.clicked.connect(self.restart_admin)
+            grid.addWidget(restart, 0, 2)
+        grid.addWidget(QLabel('窗口失去焦点时将暂停操作'), 0, 1)
+        grid.addWidget(QLabel('游戏窗口标题'), 1, 0)
+        grid.addWidget(title, 1, 1)
+        test = QPushButton('检查并激活窗口')
+        test.clicked.connect(lambda: self.test_window(title, get_log()))
+        grid.addWidget(test, 1, 2)
+        result = QLabel('窗口与分辨率尚未检测（鼠标悬停查看支持的分辨率）')
+        result.setToolTip('支持的分辨率顺序：' + '、'.join(f'{w}×{h}' for w, h in settings.RESOLUTIONS))
+        self.check_results[title] = result
+
+        def reset_result():
+            result.setText('窗口与分辨率尚未检测（鼠标悬停查看支持的分辨率）')
+            result.setStyleSheet('')
+
+        title.textChanged.connect(reset_result)
+        grid.addWidget(result, 2, 0, 1, 3)
+        grid.setColumnStretch(1, 1)
+        return panel
+
     def test_window(self, title_widget=None, log_widget=None):
         title_widget = title_widget or self.window_title
         log_widget = log_widget or self.log
@@ -2259,7 +2283,14 @@ class MainWindow(QMainWindow):
             resolution = settings.detect_resolution(game)
             log_widget.append(f'已找到：{game.title}，坐标=({game.left},{game.top})，分辨率={resolution[0]}×{resolution[1]}')
             settings.set_resolution(resolution=resolution)
-        except Exception as e: QMessageBox.warning(self,'窗口检测失败，请检查游戏窗口名称是否正确',str(e))
+            result = self.check_results[title_widget]
+            result.setText(f'已检测到 {game.title} · {resolution[0]}×{resolution[1]} · 分辨率支持')
+            result.setStyleSheet(f'color:{SUCCESS}')
+        except Exception as e:
+            result = self.check_results[title_widget]
+            result.setText('窗口或分辨率检测失败')
+            result.setStyleSheet(f'color:{DANGER}')
+            QMessageBox.warning(self, '窗口或分辨率检测失败', str(e))
 
     # 通过参数判断单次/repeat战斗，启动worker进行战斗
     def start_run(self, repeated):
@@ -2301,11 +2332,10 @@ class MainWindow(QMainWindow):
                            self.auto_mode.currentData(),self.window_title.text().strip())
         self.worker.finished_text.connect(self.log.append)
         self.worker.log_text.connect(self.log.append)
-        self.worker.finished.connect(self.run_finished)
         self.card_stop_button.setEnabled(False)
         self.stop_button.setText('终止当前战斗')
         self.stop_button.setEnabled(True)
-        self.worker.start()
+        self.launch_worker()
 
     def start_encounter(self):
         if self.worker and self.worker.isRunning():
@@ -2340,14 +2370,13 @@ class MainWindow(QMainWindow):
         for i, card in enumerate(self.encounter_cards[count:], count + 1):
             if card:
                 self.encounter_log.append(f'脚本没有 P{i}，本次忽略 P{i} 卡牌设置：{card_names(card)}')
-        self.worker = Worker(folder, False, 1, None, self.encounter_auto.currentData(),
+        self.worker = Worker(folder, False, 1, None, 'off',
                              self.encounter_title.text().strip(), mode='encounter',
                              cards=self.encounter_cards[:count], no_card_policy=self.no_card_policy.currentData())
         self.worker.log_text.connect(self.encounter_log.append)
         self.worker.finished_text.connect(self.encounter_log.append)
-        self.worker.finished.connect(self.run_finished)
         self.encounter_stop_button.setEnabled(True)
-        self.worker.start()
+        self.launch_worker()
 
     def start_card_game(self):
         if self.worker and self.worker.isRunning():
@@ -2368,11 +2397,34 @@ class MainWindow(QMainWindow):
                              self.card_window_title.text().strip(), mode='card')
         self.worker.log_text.connect(self.card_log.append)
         self.worker.finished_text.connect(self.card_log.append)
-        self.worker.finished.connect(self.run_finished)
         self.stop_button.setEnabled(False)
         self.card_stop_button.setText('终止重复打牌')
         self.card_stop_button.setEnabled(True)
+        self.launch_worker()
+
+    def launch_worker(self):
+        self.task_name = {'battle': '普通战斗', 'card': '技术模拟战', 'encounter': '遭遇战'}[self.worker.mode]
+        if self.worker.mode == 'battle' and self.worker.total > 1:
+            self.task_name = '光球重复刷取'
+        self.task_status.setText(f'{self.task_name} · 运行中')
+        self.task_status.setStyleSheet(f'color:{SUCCESS}')
+        self.global_stop.setText('终止')
+        self.global_stop.show()
+        self.worker.log_text.connect(self.task_progress)
+        self.worker.finished_text.connect(self.task_result)
+        self.worker.finished.connect(self.run_finished)
         self.worker.start()
+
+    def task_progress(self, line):
+        match = re.search(r'(?:进行|开始)第\s*(\d+)\s*次(?:战斗|打牌)', line)
+        if match and not self.worker.stopping:
+            self.task_status.setText(f'{self.task_name} · {match[1]} / {self.worker.total}')
+
+    def task_result(self, message):
+        success = message == '执行完成'
+        color = SUCCESS if success else WARNING if '终止' in message else DANGER
+        self.task_status.setStyleSheet(f'color:{color}')
+        self.task_status.setText(f'{self.task_name} · {message if len(message) < 45 else "执行失败，请查看日志"}')
 
     def stop_run(self):
         if not self.worker or not self.worker.isRunning(): return
@@ -2385,10 +2437,14 @@ class MainWindow(QMainWindow):
         }[self.worker.mode]
         button.setText('强制结束' if not force else ('终止重复打牌' if self.worker.mode == 'card' else '终止当前战斗'))
         log.append('正在强制结束子进程' if force else '已发送中断请求')
+        self.task_status.setText(f'{self.task_name} · 正在终止')
+        self.task_status.setStyleSheet(f'color:{WARNING}')
+        self.global_stop.setText('强制结束')
         self.worker.stop()
 
     # 子进程结束时恢复按钮文字并禁用终止操作
     def run_finished(self):
+        self.global_stop.hide()
         for button in (self.stop_button, self.card_stop_button, self.encounter_stop_button):
             if button != self.card_stop_button:
                 button.setText('终止当前战斗')

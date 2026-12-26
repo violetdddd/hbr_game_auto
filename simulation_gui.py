@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QTimer
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QFontMetrics, QPen
+from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QFontMetrics, QPen, QPainterPath
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QSpinBox, QDoubleSpinBox, QCheckBox, QDialog, QTabWidget, QScrollArea,
@@ -30,42 +30,7 @@ FIELD_OPTIONS = [('无', None), ('火场', 'fire'), ('冰场', 'ice'),
 ELEMENT_NAMES = dict((value, label) for label, value in ELEMENTS)
 FIELD_NAMES = dict((value, label) for label, value in FIELD_OPTIONS)
 TERRITORY_NAMES = {204: "晚夏", 157: "再生"}
-BLUE_BUTTON = ('QPushButton{background:#2563eb;color:white;border:1px solid #1d4ed8;'
-               'border-radius:7px;padding:3px 9px;font-weight:600}'
-               'QPushButton:hover{background:#1d4ed8}'
-               'QPushButton:disabled{background:#cbd5e1;border-color:#cbd5e1}')
-WHITE_BUTTON = ('QPushButton{padding:2px 5px;min-height:0px;}')
-OD_COLORS = {1: '#F8DFEA', 2: '#DDF5F1', 3: '#FAEFC6'}  # 与HBRF编辑器一致
-COMPACT = """
-QComboBox {
-    padding: 2px 4px;
-    min-height: 17px;
-    border: 1px solid #d6deea;
-    border-radius: 5px;
-    background: white;
-}
-
-QSpinBox, QDoubleSpinBox {
-    padding: 1px 1px;
-    min-height: 17px;
-    border: 1px solid #d6deea;
-    border-radius: 5px;
-    background: white;
-}
-
-/* 扩大上下箭头所在区域 */
-QSpinBox::up-button, QDoubleSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::down-button  {
-    width: 15px;
-}
-
-/* 鼠标悬停时突出显示 */
-QSpinBox::up-button:hover,
-QSpinBox::down-button:hover,
-QDoubleSpinBox::up-button:hover,
-QDoubleSpinBox::down-button:hover {
-    background: #dbeafe;
-}
-"""
+from ui_theme import BLUE_BUTTON, WHITE_BUTTON, OD_COLORS, COMPACT
 
 class NoWheelComboBox(QComboBox):
     """与原 GUI 一致：滚轮只用于页面滚动，不改变下拉框选项。"""
@@ -143,6 +108,46 @@ def clear_layout(layout):
         elif item.layout():
             clear_layout(item.layout())
 
+class StatusBadge(QWidget):
+    def __init__(self, text, icon):
+        super().__init__(icon)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(icon.rect())
+        self.path = QPainterPath()
+        self.permanent = text == '∞'
+        if self.permanent:
+            # 两侧共用镜像控制点，交叉处保持切线连续。
+            self.path.moveTo(0, 0)
+            self.path.cubicTo(2, 3, 3, 3, 4, 3)
+            self.path.cubicTo(7, 3, 7, -3, 4, -3)
+            self.path.cubicTo(3, -3, 2, -3, 0, 0)
+            self.path.cubicTo(-2, 3, -3, 3, -4, 3)
+            self.path.cubicTo(-7, 3, -7, -3, -4, -3)
+            self.path.cubicTo(-3, -3, -2, -3, 0, 0)
+            self.path.closeSubpath()
+        else:
+            font = QFont('Arial')
+            font.setBold(True)
+            font.setPixelSize(11)
+            self.path.addText(0, 0, font, text)
+            bounds = self.path.boundingRect()
+            self.path.translate(self.width() - 1.5 - bounds.right(), 1.5 - bounds.top())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.permanent:
+            painter.translate(self.width() - 6, 5.0)
+            painter.scale(0.6, 0.6)
+            painter.strokePath(self.path, QPen(Qt.GlobalColor.black, 4.0))
+            painter.strokePath(self.path, QPen(Qt.GlobalColor.white, 2.0))
+            return
+        pen = QPen(Qt.GlobalColor.black, 2)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.strokePath(self.path, pen)
+        painter.fillPath(self.path, Qt.GlobalColor.white)
+
+
 class StatusRow(QScrollArea):
     ICON_SIZE = 21
     REFERENCE_SIZE = 59
@@ -159,7 +164,6 @@ class StatusRow(QScrollArea):
         self.viewport().setStyleSheet('background:white;')
         self.icons = QWidget()
         self.icons.setFixedSize(0, self.ICON_SIZE)
-        self.icons.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.row = QHBoxLayout(self.icons)
         self.row.setContentsMargins(0, 0, 0, 0)
         self.row.setSpacing(0)
@@ -176,14 +180,49 @@ class StatusRow(QScrollArea):
             widget = self.row.takeAt(0).widget()
             widget.hide(); widget.deleteLater()
         width, height = 0, self.ICON_SIZE
-        for path, _, _ in items:
+        for path, name, status in items:
             icon = self.status_icon(path)
+            tooltip = self.status_text(name, status)
+            if status.get('source'):
+                tooltip += f'\n来源：{status["source"]}'
+            icon.setToolTip(tooltip)
+            remaining = status.get('remaining')
+            duration = status.get('duration_type')
+            if duration == 'permanent':
+                badge_text = '∞'
+            elif duration in ('ally_turn', 'enemy_turn') and isinstance(remaining, int) and remaining >= 0:
+                badge_text = str(remaining)
+            else:
+                badge_text = ''
+            if badge_text:
+                StatusBadge(badge_text, icon)
             self.row.addWidget(icon)
             width += icon.width()
             height = max(height, icon.height())
         self.icons.setFixedSize(width, height)
         self.setFixedHeight(height)
         scroll.setValue(offset)
+
+    @staticmethod
+    def status_text(name, status):
+        duration = status.get('duration_type')
+        remaining = status.get('remaining')
+        element = status.get('element')
+        level = status.get('level')
+        if status.get('data') and "mode" in status.get('data'):
+            name += f"×{status.get('data').get('mode').get('number')}"
+        if element:
+            name = ELEMENT_NAMES[element] + name
+        if level:
+            name += f" Level {level} "
+        if duration == 'permanent':
+            name += '（永久）'
+        elif duration == "during_down":
+            name += "（倒下状态）"
+        elif duration != 'use_immersion_ex':
+            label = {'ally_turn': '我方回合', 'enemy_turn': '敌方回合'}.get(duration, '剩余次数')
+            name += f'（{label}：{remaining if remaining is not None else "未知"}）'
+        return name
 
     def status_icon(self, path):
         return icon_label(path, self.ICON_SIZE, '?', self.REFERENCE_SIZE)
@@ -220,23 +259,7 @@ class StatusRow(QScrollArea):
         details.setAlignment(Qt.AlignmentFlag.AlignTop)
         details.setColumnStretch(1, 1)
         for i, (path, name, status) in enumerate(self.items):
-            duration = status.get('duration_type')
-            remaining = status.get('remaining')
-            element = status.get('element')
-            level = status.get('level')
-            if status.get('data') and "mode" in status.get('data'):
-                name += f"×{status.get('data').get('mode').get('number')}"
-            if element:
-                name = ELEMENT_NAMES[element] + name
-            if level:
-                name += f" Level {level} "
-            if duration == 'permanent':
-                name += '（永久）'
-            elif duration == "during_down":
-                name += "（倒下状态）"
-            elif duration != 'use_immersion_ex':
-                label = {'ally_turn': '我方回合', 'enemy_turn': '敌方回合'}.get(duration, '剩余次数')
-                name += f'（{label}：{remaining if remaining is not None else "bug"}）'
+            name = self.status_text(name, status)
             title = QLabel(name)
             title.setTextFormat(Qt.TextFormat.PlainText)
             details.addWidget(self.status_icon(path), i * 2, 0, Qt.AlignmentFlag.AlignCenter)

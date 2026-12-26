@@ -43,7 +43,7 @@ def _open_github(url):
         raise ValueError(f'无法连接 GitHub，请检查网络或代理设置。\n{error}') from error
 
 
-def check_and_download_update(download_dir: Path, report=lambda _: None, on_release=None) -> Path | None:
+def check_and_download_update(download_dir: Path, report=lambda _: None, on_release=None, on_download=None) -> Path | None:
     request = Request(
         f'https://api.github.com/repos/{REPOSITORY}/releases/latest',
         headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'HBRTool'},
@@ -81,6 +81,8 @@ def check_and_download_update(download_dir: Path, report=lambda _: None, on_rele
         with _open_github(asset['browser_download_url']) as response:
             with NamedTemporaryFile(dir=download_dir, suffix='.part', delete=False) as partial:
                 partial_path = Path(partial.name)
+                total = asset.get('size') or int(response.headers.get('Content-Length') or 0)
+                downloaded = 0
                 while True:
                     try:
                         chunk = response.read(1024 * 1024)
@@ -90,6 +92,10 @@ def check_and_download_update(download_dir: Path, report=lambda _: None, on_rele
                         break
                     partial.write(chunk)
                     digest.update(chunk)
+                    downloaded += len(chunk)
+                    if on_download:
+                        on_download(downloaded, total)
+        report('正在校验更新包')
         if f'sha256:{digest.hexdigest()}' != expected_digest:
             raise ValueError('下载的更新包校验失败，请重试。')
         partial_path.replace(destination)
@@ -99,7 +105,7 @@ def check_and_download_update(download_dir: Path, report=lambda _: None, on_rele
     return destination
 
 
-def prepare_update(report, on_release=None) -> Path | None:
+def prepare_update(report, on_release=None, on_download=None) -> Path | None:
     """Download and extract the application files beside the current executable."""
     if sys.platform != 'win32' or not getattr(sys, 'frozen', False):
         raise ValueError('请在 Windows 打包版 HBRTool.exe 中运行自动更新。')
@@ -109,7 +115,7 @@ def prepare_update(report, on_release=None) -> Path | None:
     staging.mkdir()
     ready = False
     try:
-        package = check_and_download_update(staging, report, on_release)
+        package = check_and_download_update(staging, report, on_release, on_download)
         if package is None:
             return None
         report('正在解压更新包')
